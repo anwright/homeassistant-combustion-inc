@@ -1,3 +1,4 @@
+import asyncio
 import enum
 from typing import Callable, Optional
 
@@ -125,7 +126,8 @@ class BleManager:
         self.serial_number_characteristics: dict[str, BleakGATTCharacteristic] = {}
         self.model_number_characteristics: dict[str, BleakGATTCharacteristic] = {}
         self._pending_gatt_reads = PendingGattReads()
-        self._pending_connections: set[str] = set()
+        self._pending_connections: dict[str, asyncio.Future[None]] = {}
+        self._uart_ready: dict[str, asyncio.Future[bool]] = {}
         self.is_stopping = False
 
     async def init_bluetooth(
@@ -166,7 +168,13 @@ class BleManager:
         self.clients = {}
         self.ble_devices = {}
         self.ble_device_resolver = None
-        self._pending_connections = set()
+        for pending in self._pending_connections.values():
+            pending.set_result(None)
+        self._pending_connections.clear()
+        for ready in self._uart_ready.values():
+            if not ready.done():
+                ready.set_result(False)
+        self._uart_ready.clear()
         self._pending_gatt_reads = PendingGattReads()
         self.device_status_characteristics.clear()
         self.uart_characteristics.clear()
@@ -225,7 +233,8 @@ class BleManager:
             )
 
     async def connect(self, identifier: str):
-        if not self.delegate:
+        delegate = self.delegate
+        if not delegate or self.is_stopping:
             return
         if identifier in self._pending_connections:
             return
@@ -250,8 +259,8 @@ class BleManager:
             self.delegate.did_fail_to_connect_to(identifier)
             return
 
-        successful = False
-        self._pending_connections.add(identifier)
+        pending = asyncio.get_running_loop().create_future()
+        self._pending_connections[identifier] = pending
         try:
             client = await establish_connection(
                 BleakClient,
@@ -259,20 +268,28 @@ class BleManager:
                 ble_device.name or identifier,
                 disconnected_callback=self.disconnected_callback(identifier),
             )
-            self.clients[identifier] = client
-            successful = True
         except Exception as ex:
             LOGGER.debug("Failed to connect to [%s]: %s", identifier, ex)
-            self.delegate.did_fail_to_connect_to(identifier)
-        finally:
-            self._pending_connections.discard(identifier)
-
-        if successful:
-            self.delegate.did_connect_to(identifier)
+            if self.delegate is delegate and not self.is_stopping:
+                delegate.did_fail_to_connect_to(identifier)
+        else:
+            if self.delegate is not delegate or self.is_stopping:
+                await client.disconnect()
+                return
+            self.clients[identifier] = client
+            delegate.did_connect_to(identifier)
             self.handle_discovered_services(identifier, client)
+        finally:
+            if self._pending_connections.get(identifier) is pending:
+                del self._pending_connections[identifier]
+                pending.set_result(None)
 
     def disconnected_callback(self, identifier: str):
         def cb(client: BleakClient):
+            if self.clients.get(identifier) is not client:
+                return
+            if (ready := self._uart_ready.pop(identifier, None)) and not ready.done():
+                ready.set_result(False)
             if self.delegate:
                 self.delegate.did_disconnect_from(identifier)
             if identifier in self.clients:
@@ -309,13 +326,47 @@ class BleManager:
         if not connection_peripheral:
             return
 
-        uart_char = self.uart_characteristics.get(identifier)
-        client = self.clients.get(identifier)
         try:
-            if client and client.is_connected and uart_char:
-                await client.write_gatt_char(uart_char, request.data, response=False)
-        except BleakError as be:
+            await self.write_request(identifier, connection_peripheral, request, response=False)
+        except (BleakError, CombustionError) as be:
             LOGGER.error("Error sending request to [%s]: %s", identifier, be)
+
+    async def connect_for_uart(self, identifier: str) -> BleakClient:
+        """Get a connected client with UART notifications enabled."""
+        if pending := self._pending_connections.get(identifier):
+            await asyncio.shield(pending)
+        elif not self.get_connected_peripheral(identifier):
+            await self.connect(identifier)
+
+        client = self.get_connected_peripheral(identifier)
+        if not client:
+            raise CombustionError("Could not connect to the probe")
+        ready = self._uart_ready.get(identifier)
+        if not ready or not await asyncio.wait_for(asyncio.shield(ready), 10):
+            raise CombustionError("Bluetooth UART notifications are unavailable")
+        return client
+
+    async def write_request(
+        self,
+        identifier: str,
+        client: BleakClient,
+        request: Request | NodeRequest,
+        *,
+        response: bool | None = None,
+    ) -> None:
+        """Write a UART request, reporting transport errors to the caller."""
+        uart_char = self.uart_characteristics.get(identifier)
+        if self.clients.get(identifier) is not client or not client.is_connected or not uart_char:
+            raise CombustionError("Bluetooth UART is unavailable")
+        if response is None:
+            response = "write" in uart_char.properties
+        await client.write_gatt_char(uart_char, request.data, response=response)
+
+    async def reset_uart_connection(self, identifier: str, client: BleakClient) -> None:
+        """Drop a connection whose last UART response can no longer be matched."""
+        if self.clients.get(identifier) is client:
+            self._uart_ready.pop(identifier, None)
+            await self.disconnect(identifier)
 
     async def read_firmware_revision(self, identifier: str) -> None:
         connection_peripheral = self.get_connected_peripheral(identifier)
@@ -418,6 +469,8 @@ class BleManager:
 
     def handle_discovered_services(self, identifier: str, client: BleakClient):
         def uart_tx_notify_callback(char: BleakGATTCharacteristic, data: bytearray):
+            if self.clients.get(identifier) is not client:
+                return
             if char.uuid == UART_TX_CHARACTERISTIC:
                 self.handle_uart_data(identifier, bytes(data))
             elif char.uuid == DEVICE_STATUS_CHARACTERISTIC:
@@ -468,18 +521,24 @@ class BleManager:
                     uart_tx_characteristic = characteristic
 
         status_char = self.device_status_characteristics.get(identifier)
+        ready = self._uart_ready[identifier] = asyncio.get_running_loop().create_future()
 
         async def start_notifications():
             # Service order is not fixed; subscribe before requesting a response.
             try:
                 if uart_tx_characteristic and "notify" in uart_tx_characteristic.properties:
                     await client.start_notify(uart_tx_characteristic, uart_tx_notify_callback)
+                    if not ready.done():
+                        ready.set_result(identifier in self.uart_characteristics)
                 if status_char and "notify" in status_char.properties:
                     await client.start_notify(status_char, uart_tx_notify_callback)
-                if identifier in self.uart_characteristics:
+                if self.clients.get(identifier) is client and identifier in self.uart_characteristics:
                     await self.send_request(identifier, request=SessionInfoRequest())
             except BleakError:
                 LOGGER.exception("Failed to subscribe to notifications for [%s]", identifier)
+            finally:
+                if not ready.done():
+                    ready.set_result(False)
 
         ensure_future(start_notifications(), name="ble_manager[start_notifications]")
 

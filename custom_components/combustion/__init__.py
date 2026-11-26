@@ -8,6 +8,7 @@ from homeassistant.helpers.event import async_track_time_interval
 
 from .meatnet import MeatNetManager
 from .const import DOMAIN, EVENT_REFRESH
+from .services import async_register_services
 
 _LOGGER = logging.getLogger(__name__)
 SCAN_INTERVAL = timedelta(seconds=5)
@@ -17,6 +18,7 @@ PLATFORMS = ["sensor"]
 async def async_setup(hass: core.HomeAssistant, config: dict) -> bool:
     """Set up the Combustion Inc Custom component."""
     hass.data.setdefault(DOMAIN, {})
+    async_register_services(hass)
     return True
 
 

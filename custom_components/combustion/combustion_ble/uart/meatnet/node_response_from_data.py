@@ -1,5 +1,3 @@
-import struct
-
 from ...logger import LOGGER
 from ...uart.meatnet.node_message_type import NodeMessageType
 from ...uart.meatnet.node_read_firmware_revision_response import (
@@ -23,6 +21,9 @@ from ...utilities.crc16ccitt import crc16ccitt
 
 
 def node_response_from_data(data: bytes):
+    if len(data) < NodeResponse.HEADER_LENGTH:
+        return None
+
     # Sync bytes
     sync_bytes = data[0:2]
     sync_string = "".join(format(x, "02x") for x in sync_bytes)
@@ -38,16 +39,18 @@ def node_response_from_data(data: bytes):
         # If that 'response type' bit isn't set, this is probably a Request.
         return None
 
-    message_type = NodeMessageType(type_byte & ~NodeResponse.RESPONSE_TYPE_FLAG)
+    message_type = NodeMessageType._value2member_map_.get(
+        type_byte & ~NodeResponse.RESPONSE_TYPE_FLAG
+    )
     if message_type is None:
         LOGGER.debug("NodeResponse::from_data(): Unknown message type in response")
         return None
 
     # Request ID
-    request_id = struct.unpack(">I", data[5:9])[0]
+    request_id = int.from_bytes(data[5:9], "little")
 
     # Response ID
-    response_id = struct.unpack(">I", data[9:13])[0]
+    response_id = int.from_bytes(data[9:13], "little")
 
     # Success/Fail
     success = bool(data[13])
@@ -81,6 +84,12 @@ def node_response_from_data(data: bytes):
         )
     elif message_type == NodeMessageType.SET_PREDICTION:
         return NodeSetPredictionResponse(success, request_id, response_id, int(payload_length))
+    elif message_type in (NodeMessageType.CONFIGURE_FOOD_SAFE, NodeMessageType.RESET_FOOD_SAFE):
+        if payload_length == 0:
+            return NodeResponse(
+                success, request_id, response_id, payload_length, command_type=message_type.value
+            )
+        return None
     elif message_type == NodeMessageType.PROBE_FIRMWARE_REVISION:
         return NodeReadFirmwareRevisionResponse.from_raw(
             data, success, request_id, response_id, int(payload_length)

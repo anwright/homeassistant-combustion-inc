@@ -69,6 +69,8 @@ class Serving(Enum):
 
 
 class FoodSafeData:
+    LENGTH = 10
+
     def __init__(
         self,
         food_safe_mode: FoodSafeMode,
@@ -86,52 +88,38 @@ class FoodSafeData:
         self.selected_threshold_reference_temperature = selected_threshold_reference_temperature
         self.z_value = z_value
         self.reference_temperature = reference_temperature
-        d_value_at_rt = d_value_at_rt
-        target_log_reduction = target_log_reduction
+        self.d_value_at_rt = d_value_at_rt
+        self.target_log_reduction = target_log_reduction
 
     @classmethod
-    def from_raw(cls, data: bytes):
-        # ____LLLL LLLLDDDD DDDDDDDD DRRRRRRR RRRRRRZZ ZZZZZZZZ ZZZTTTTT TTTTTTTT SSSPPPPP PPPPPMMM
-        # 00000100 01101000 11111001 00010010 11000000 00001101 10000100 11101000 00100000 00100001
+    def encode_simplified(cls, product: SimplifiedProduct, serving: Serving) -> bytes:
+        """Encode a Simplified program, whose calculation rules are set by firmware."""
+        if not isinstance(product, SimplifiedProduct) or not isinstance(serving, Serving):
+            raise ValueError("Choose a Simplified food category and serving option")
+        settings = (serving.value << 13) | (product.value << 3)
+        return settings.to_bytes(cls.LENGTH, "little")
 
-        payload = list(data)
-        payload.reverse()
-
-        mode_raw = payload[9] & 0x7
-        mode = FoodSafeMode(mode_raw)
-
-        product_raw = ((payload[8] & 0x1F) << 5) | (payload[9] >> 3)
-        product: Product | None = None
-        if mode == FoodSafeMode.SIMPLIFIED:
-            product = SimplifiedProduct(product_raw)
-        elif mode == FoodSafeMode.INTEGRATED:
-            product = IntegratedProduct(product_raw)
-
-        serving_raw = payload[8] >> 5
-        serving = Serving(serving_raw)
-
-        threshold_ref_temp_raw = ((payload[6] & 0x1F) << 8) | payload[7]
-        threshold_ref_temp = float(threshold_ref_temp_raw) * 0.05
-
-        z_value_raw = ((payload[4] & 0x03) << 11) | (payload[5] << 3) | (payload[6] >> 5)
-        z_value = float(z_value_raw) * 0.05
-
-        ref_temp_raw = ((payload[3] & 0x7F) << 6) | (payload[4] >> 2)
-        ref_temp = float(ref_temp_raw) * 0.05
-
-        d_value_raw = ((payload[1] & 0xF) << 9) | (payload[2] << 1) | (payload[3] >> 7)
-        d_value = float(d_value_raw) * 0.05
-
-        target_log_reduction_raw = ((payload[0] & 0xF) << 4) | (payload[1] >> 4)
-        target_log_reduction = float(target_log_reduction_raw) * 0.1
-
+    @classmethod
+    def from_raw(cls, data: bytes) -> "FoodSafeData | None":
+        if len(data) != cls.LENGTH:
+            return None
+        settings = int.from_bytes(data, "little")
+        try:
+            mode = FoodSafeMode(settings & 0x7)
+            product_type = (
+                SimplifiedProduct if mode is FoodSafeMode.SIMPLIFIED else IntegratedProduct
+            )
+            product = product_type((settings >> 3) & 0x3FF)
+            serving = Serving((settings >> 13) & 0x7)
+        except ValueError:
+            return None
         return cls(
             food_safe_mode=mode,
             product=product,
             serving=serving,
-            selected_threshold_reference_temperature=threshold_ref_temp,
-            z_value=z_value,
-            reference_temperature=ref_temp,
-            d_value_at_rt=d_value,
-            target_log_reduction=target_log_reduction,
+            selected_threshold_reference_temperature=((settings >> 16) & 0x1FFF) / 20,
+            z_value=((settings >> 29) & 0x1FFF) / 20,
+            reference_temperature=((settings >> 42) & 0x1FFF) / 20,
+            d_value_at_rt=((settings >> 55) & 0x1FFF) / 20,
+            target_log_reduction=((settings >> 68) & 0xFF) / 10,
         )

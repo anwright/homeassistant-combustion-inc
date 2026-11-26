@@ -1,3 +1,4 @@
+from asyncio import Future
 from datetime import datetime
 from typing import Callable
 
@@ -5,9 +6,7 @@ from .uart import (
     ReadOverTemperatureResponse,
     SetColorResponse,
     SetIDResponse,
-    SetPredictionResponse,
 )
-from .uart.meatnet import NodeSetPredictionResponse
 
 SuccessHandler = Callable[[bool], None]
 ReadOverTemperatureHandler = Callable[[bool, bool], None]
@@ -32,19 +31,16 @@ class MessageHandlers:
     def __init__(self):
         self.set_id_completion_handlers: dict[str, MessageSentHandler] = {}
         self.set_color_completion_handlers: dict[str, MessageSentHandler] = {}
-        self.set_prediction_completion_handlers: dict[str, MessageSentHandler] = {}
         self.read_over_temperature_completion_handlers: dict[str, MessageSentHandler] = {}
-        self.set_node_prediction_completion_handlers: dict[str, MessageSentHandler] = {}
+        self.pending_commands: dict[tuple[str, int, int | None], Future[bool | None]] = {}
 
     def check_for_timeout(self):
         current_time = datetime.now()
         self._check_for_message_timeout(self.set_id_completion_handlers, current_time)
         self._check_for_message_timeout(self.set_color_completion_handlers, current_time)
-        self._check_for_message_timeout(self.set_prediction_completion_handlers, current_time)
         self._check_for_message_timeout(
             self.read_over_temperature_completion_handlers, current_time
         )
-        self._check_for_message_timeout(self.set_node_prediction_completion_handlers, current_time)
 
     def _check_for_message_timeout(
         self, handlers: dict[str, MessageSentHandler], current_time: datetime
@@ -68,14 +64,20 @@ class MessageHandlers:
         if device_identifier in self.set_id_completion_handlers:
             del self.set_id_completion_handlers[device_identifier]
 
-        if device_identifier in self.set_prediction_completion_handlers:
-            del self.set_prediction_completion_handlers[device_identifier]
-
         if device_identifier in self.read_over_temperature_completion_handlers:
             del self.read_over_temperature_completion_handlers[device_identifier]
 
-        if device_identifier in self.set_node_prediction_completion_handlers:
-            del self.set_node_prediction_completion_handlers[device_identifier]
+        for (identifier, _, _), response in self.pending_commands.items():
+            if identifier == device_identifier and not response.done():
+                response.set_result(None)
+
+    def resolve_command(
+        self, identifier: str, command_type: int, request_id: int | None, success: bool
+    ) -> None:
+        """Deliver an acknowledgment to the matching command."""
+        response = self.pending_commands.get((identifier, command_type, request_id))
+        if response is not None and not response.done():
+            response.set_result(success)
 
     def add_set_id_completion_handler(
         self, device_identifier: str, completion_handler: SuccessHandler
@@ -103,21 +105,6 @@ class MessageHandlers:
             handler.success_handler(response.success)
         self.set_color_completion_handlers.pop(identifier, None)
 
-    def add_set_prediction_completion_handler(
-        self, device_identifier: str, completion_handler: SuccessHandler
-    ):
-        self.set_prediction_completion_handlers[device_identifier] = MessageSentHandler(
-            datetime.now(), completion_handler, None
-        )
-
-    def call_set_prediction_completion_handler(
-        self, identifier: str, response: SetPredictionResponse
-    ):
-        handler = self.set_prediction_completion_handlers.get(identifier)
-        if handler and handler.success_handler:
-            handler.success_handler(response.success)
-        self.set_prediction_completion_handlers.pop(identifier, None)
-
     def add_read_over_temperature_completion_handler(
         self, device_identifier: str, completion_handler: ReadOverTemperatureHandler
     ):
@@ -132,18 +119,3 @@ class MessageHandlers:
         if handler and handler.read_over_temperature_completion_handler:
             handler.read_over_temperature_completion_handler(response.success, response.flag_set)
         self.read_over_temperature_completion_handlers.pop(identifier, None)
-
-    def add_node_set_prediction_completion_handler(
-        self, device_identifier: str, completion_handler: SuccessHandler
-    ):
-        self.set_node_prediction_completion_handlers[device_identifier] = MessageSentHandler(
-            datetime.now(), completion_handler, None
-        )
-
-    def call_node_set_prediction_completion_handler(
-        self, identifier: str, response: NodeSetPredictionResponse
-    ):
-        handler = self.set_node_prediction_completion_handlers.get(identifier)
-        if handler and handler.success_handler:
-            handler.success_handler(response.success)
-        self.set_node_prediction_completion_handlers.pop(identifier, None)

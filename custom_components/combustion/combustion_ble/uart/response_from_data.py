@@ -31,6 +31,9 @@ def responses_from_data(data) -> list[Response]:
 
 
 def response_from_data(data) -> Optional[Response]:
+    if len(data) < HEADER_LENGTH:
+        return None
+
     # Sync bytes
     sync_bytes = data[:2]
     sync_string = "".join(format(byte, "02x") for byte in sync_bytes)
@@ -73,6 +76,9 @@ def response_from_data(data) -> Optional[Response]:
         return SessionInfoResponse.from_raw(data, success, int(payload_length))
     elif message_type == MessageType.SET_PREDICTION:
         return SetPredictionResponse(success, int(payload_length))
+    elif message_type in (MessageType.CONFIGURE_FOOD_SAFE, MessageType.RESET_FOOD_SAFE):
+        if payload_length == 0:
+            return Response(success, payload_length, command_type=message_type)
     elif message_type == MessageType.READ_OVER_TEMPERATURE:
         return ReadOverTemperatureResponse(data, success, int(payload_length))
     else:

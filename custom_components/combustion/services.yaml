@@ -1,0 +1,107 @@
+set_prediction:
+  name: Set prediction
+  description: Set or clear the prediction on a Combustion probe.
+  fields:
+    device_id:
+      name: Probe
+      description: Select the Combustion probe.
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: combustion
+    mode:
+      name: Prediction mode
+      required: true
+      selector:
+        select:
+          options:
+            - label: Time to removal
+              value: TIME_TO_REMOVAL
+            - label: Removal and resting
+              value: REMOVAL_AND_RESTING
+            - label: Clear prediction
+              value: NONE
+    temperature:
+      name: Target temperature
+      description: Required when setting a prediction. Omit when clearing it.
+      selector:
+        number:
+          mode: box
+          step: any
+    unit:
+      name: Temperature unit
+      description: Defaults to the Home Assistant system temperature unit.
+      selector:
+        select:
+          options:
+            - label: Celsius
+              value: "°C"
+            - label: Fahrenheit
+              value: "°F"
+
+configure_food_safe:
+  name: Configure Safe Cook
+  description: Select the Simplified Safe Cook program for a Combustion probe.
+  fields:
+    device_id:
+      name: Probe
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: combustion
+    product:
+      name: Food category
+      required: true
+      selector:
+        select:
+          options:
+            - label: Default
+              value: DEFAULT
+            - label: Any poultry
+              value: ANY_POULTRY
+            - label: Beef cuts
+              value: BEEF_CUTS
+            - label: Pork cuts
+              value: PORK_CUTS
+            - label: Veal cuts
+              value: VEAL_CUTS
+            - label: Lamb cuts
+              value: LAMB_CUTS
+            - label: Ground meats
+              value: GROUND_MEATS
+            - label: Fresh or smoked ham
+              value: HAM_FRESH_SMOKED
+            - label: Cooked and reheated ham
+              value: HAM_COOKED
+            - label: Eggs
+              value: EGGS
+            - label: Fish and shellfish
+              value: FISH
+            - label: Leftovers
+              value: LEFTOVERS
+            - label: Casseroles
+              value: CASSEROLES
+    serving:
+      name: Serving
+      required: true
+      selector:
+        select:
+          options:
+            - label: Served immediately
+              value: SERVED_IMMEDIATELY
+            - label: Cooked and chilled
+              value: COOKED_AND_CHILLED
+
+reset_food_safe:
+  name: Reset Safe Cook
+  description: Clear Safe Cook progress and keep the current program.
+  fields:
+    device_id:
+      name: Probe
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: combustion

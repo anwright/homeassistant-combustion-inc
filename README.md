@@ -1,6 +1,6 @@
 # Combustion Inc Integration for Home Assistant
 
-This integration sets up a single [Combustion Inc.](https://combustion.inc) entry. It creates a device for each detected probe or MeatNet node, including Gauges. Each probe has 22 sensors; Gauges have additional temperature and alarm sensors.
+This integration sets up a single [Combustion Inc.](https://combustion.inc) entry. It creates a device for each detected probe or MeatNet node, including Gauges. Probes have temperature, prediction, and Safe Cook sensors. Gauges have additional temperature and alarm sensors.
 
 Sensors become unavailable when no Bluetooth advertisement or status update has been received for 60 seconds. Home Assistant's Bluetooth integration provides the scan data.
 
@@ -28,5 +28,32 @@ Notes / Troubleshooting:
 
 Security: The devcontainer grants additional capabilities. If you don't need BLE, you can comment out the `runArgs` and `mounts` entries to reduce privileges.
 
+## Set a probe prediction
+
+In **Developer Tools → Actions**, select **Combustion Inc: Set prediction** and choose a probe. Use `TIME_TO_REMOVAL` or `REMOVAL_AND_RESTING` with a target temperature, or `NONE` to clear the prediction. Omit `unit` to use the Home Assistant system temperature unit. The probe needs an active Bluetooth route, either directly or through a MeatNet node.
+
+```yaml
+action: combustion.set_prediction
+data:
+  device_id: YOUR_PROBE_DEVICE_ID
+  mode: TIME_TO_REMOVAL
+  temperature: 131
+  unit: "°F"
+```
+
+## Safe Cook
+
+In **Developer Tools → Actions**, use **Combustion Inc: Configure Safe Cook** to choose a probe, food category, and serving option. The action selects Simplified mode, in which the probe firmware determines the cooking rules for the selected category. **Reset Safe Cook** clears progress and keeps the program. The probe can report `SAFE` again immediately if it still meets the program's conditions.
+
+```yaml
+action: combustion.configure_food_safe
+data:
+  device_id: YOUR_PROBE_DEVICE_ID
+  product: ANY_POULTRY
+  serving: SERVED_IMMEDIATELY
+```
+
+Both actions require an active Bluetooth route, either directly or through MeatNet. The **Safe Cook** sensor reports `NOT_SAFE`, `SAFE`, or `SAFETY_IMPOSSIBLE` from the probe. Its attributes show the program and progress. It is unavailable until the probe reports fresh Simplified status.
+
 ## Credits
-This integration is just a wrapper around the excellent python library [combustion_ble](https://github.com/legrego/combustion_ble). All of the heavy lifting is done by that library, and simply exposed as sensors here.
+This integration uses a bundled copy of the excellent Python library [combustion_ble](https://github.com/legrego/combustion_ble).

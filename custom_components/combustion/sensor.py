@@ -11,6 +11,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
+from .combustion_ble.ble_data.food_safe_state import FoodSafeState
 from .combustion_ble.ble_data.prediction_mode import PredictionMode
 from .combustion_ble.ble_data.prediction_state import PredictionState
 from .combustion_ble.ble_data.prediction_type import PredictionType
@@ -45,6 +46,13 @@ SENSOR_TYPES = {
     "prediction_through": ["Prediction % Done", "%", "", "prediction_through"],
     "prediction_value": ["Prediction Remaining", "s", "duration", "prediction_value"],
     "prediction_core": ["Prediction Core Temp", "temp", "temperature", "prediction_core"],
+    "food_safe": [
+        "Safe Cook",
+        None,
+        SensorDeviceClass.ENUM,
+        "food_safe",
+        [state.name for state in FoodSafeState],
+    ],
 
     "hop_count": ["Hop Count", "hops", "", "hop_count"],
 
@@ -531,7 +539,25 @@ class CombustionProbeEntity(SensorEntity):
 
     @property
     def available(self) -> bool:
-        return not getattr(self.device, "stale", False)
+        return not getattr(self.device, "stale", False) and (
+            self.sensor_type_data[3] != "food_safe" or self.device.food_safe_report is not None
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.sensor_type_data[3] != "food_safe":
+            return None
+        report = self.device.food_safe_report
+        if report is None:
+            return None
+        config, status = report
+        return {
+            "mode": config.food_safe_mode.name,
+            "product": config.product.name,
+            "serving": config.serving.name,
+            "seconds_above_threshold": status.seconds_above_threshold,
+            "log_reduction": status.log_reduction,
+        }
 
     @property
     def native_unit_of_measurement(self) -> str | None:
@@ -602,6 +628,9 @@ class CombustionProbeEntity(SensorEntity):
             return self.device.prediction_info.seconds_remaining if self.device.prediction_info else None
         elif state_id == "prediction_core":
             return convert_temp(self.device.prediction_info.estimated_core_temperature, self.unit_type) if self.device.prediction_info else None
+        elif state_id == "food_safe":
+            report = self.device.food_safe_report
+            return report[1].state.name if report is not None else None
         elif state_id == "hop_count":
             # 0 = direct, 1..4 = via MeatNet hops
             return getattr(self.device, "_hops", None)

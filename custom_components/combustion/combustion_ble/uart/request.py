@@ -8,6 +8,8 @@ class Request:
 
     def __init__(self, payload: Union[bytes, bytearray], message_type: int):
         self.data = bytearray()
+        self.message_type = message_type
+        self.payload = bytes(payload)
 
         # Sync Bytes
         self.data.extend([0xCA, 0xFE])
@@ -15,8 +17,8 @@ class Request:
         # Prepare data for CRC calculation
         crc_data = bytearray()
         crc_data.append(message_type)
-        crc_data.append(len(payload))
-        crc_data.extend(payload)
+        crc_data.append(len(self.payload))
+        crc_data.extend(self.payload)
 
         # Calculate CRC
         crc_value = crc16ccitt(crc_data)

@@ -3,35 +3,39 @@
 import asyncio
 from typing import Callable, Optional
 
-from bleak import AdvertisementDataCallback
+from bleak import AdvertisementDataCallback, BleakError
 
 from .ble_data.advertising_data import (
     AdvertisingData,
     CombustionProductType,
 )
+from .ble_data.food_safe_data import FoodSafeData, Serving, SimplifiedProduct
 from .ble_data.gauge_advertising_data import GaugeAdvertisingData
 from .ble_data.hop_count import HopCount
+from .ble_data.prediction_mode import PredictionMode
 from .ble_data.probe_status import ProbeStatus
 from .ble_manager import BleManager, BleManagerDelegate, BluetoothMode
 from .connection_manager import ConnectionManager
 from .devices.device import Device
 from .devices.meat_net_node import MeatNetNode
 from .devices.probe import Probe
-from .exceptions import DFUNotImplementedError
+from .exceptions import CombustionError, DFUNotImplementedError
 from .logger import LOGGER
 from .message_handlers import MessageHandlers
 from .uart import (
     LogRequest,
     LogResponse,
+    MessageType,
     ReadOverTemperatureRequest,
     ReadOverTemperatureResponse,
+    Request,
     Response,
     SessionInfoRequest,
     SessionInfoResponse,
     SessionInformation,
     SetColorResponse,
     SetIDResponse,
-    SetPredictionResponse,
+    SetPredictionRequest,
     responses_from_data,
 )
 from .uart.meatnet import (
@@ -48,9 +52,9 @@ from .uart.meatnet import (
     NodeReadSessionInfoResponse,
     NodeRequest,
     NodeResponse,
-    NodeSetPredictionResponse,
     NodeUARTMessage,
 )
+from .uart.meatnet.node_message_type import NodeMessageType
 
 DeviceListener = Callable[[list[Device], list[Device]], None]
 
@@ -82,8 +86,7 @@ class DeviceManager(BleManagerDelegate):
            await self.device_manager.async_stop()
     """
 
-    MINIMUM_PREDICTION_SETPOINT_CELSIUS = 0.0
-    MAXIMUM_PREDICTION_SETPOINT_CELSIUS = 100.0
+    COMMAND_RESPONSE_TIMEOUT = 10.0
     INVALID_PROBE_SERIAL_NUMBER = 0
 
     shared = None
@@ -97,6 +100,7 @@ class DeviceManager(BleManagerDelegate):
         self.devices: dict[str, Device] = {}
         self.connection_manager = ConnectionManager(self)
         self.message_handlers = MessageHandlers()
+        self._probes_sending_commands: set[int] = set()
         self.device_listeners: list[DeviceListener] = []
         DeviceManager.shared = self
         BleManager.shared.delegate = self
@@ -281,13 +285,96 @@ class DeviceManager(BleManagerDelegate):
         # TODO implement set_probe_color
         raise NotImplementedError()
 
-    def set_removal_prediction(self, device, removal_temperature_c, completion_handler):
-        # TODO implement set_removal_prediction
-        raise NotImplementedError()
+    async def set_prediction(
+        self, probe: Probe, mode: PredictionMode, temperature_celsius: float
+    ) -> None:
+        """Set the probe's prediction and wait for the command acknowledgment."""
+        await self._send_probe_command(probe, SetPredictionRequest(temperature_celsius, mode))
 
-    def cancel_prediction(self, device, completion_handler):
-        # TODO implement cancel_prediction
-        raise NotImplementedError()
+    async def configure_food_safe(
+        self, probe: Probe, product: SimplifiedProduct, serving: Serving
+    ) -> None:
+        """Configure the probe's Simplified Food Safe program."""
+        await self._send_probe_command(
+            probe,
+            Request(FoodSafeData.encode_simplified(product, serving), MessageType.CONFIGURE_FOOD_SAFE),
+        )
+        probe.invalidate_food_safe_report()
+
+    async def reset_food_safe(self, probe: Probe) -> None:
+        """Reset Food Safe progress while keeping the probe's configuration."""
+        await self._send_probe_command(probe, Request(b"", MessageType.RESET_FOOD_SAFE))
+        probe.invalidate_food_safe_report()
+
+    async def _send_probe_command(self, probe: Probe, request: Request) -> None:
+        serial = probe.serial_number
+        if serial in self._probes_sending_commands:
+            raise CombustionError("A command for this probe is already in progress")
+
+        target = self._get_best_route_to_probe(serial) or probe
+        identifier = target.ble_identifier
+        if not identifier:
+            raise CombustionError("No Bluetooth route to the probe")
+
+        command_type = request.message_type
+        outgoing_request: Request | NodeRequest = request
+        request_id = None
+        if isinstance(target, MeatNetNode):
+            outgoing_request = NodeRequest(
+                message_type=NodeMessageType(command_type),
+                outgoing_payload=serial.to_bytes(4, "little") + request.payload,
+            )
+            request_id = outgoing_request.request_id
+
+        self._probes_sending_commands.add(serial)
+        try:
+            await self._write_command(identifier, outgoing_request, command_type, request_id)
+        finally:
+            self._probes_sending_commands.remove(serial)
+
+    async def _write_command(
+        self,
+        identifier: str,
+        request: Request | NodeRequest,
+        command_type: int,
+        request_id: int | None,
+    ) -> None:
+        ble_manager = BleManager.shared
+        try:
+            client = await ble_manager.connect_for_uart(identifier)
+        except (TimeoutError, BleakError) as err:
+            raise CombustionError("Could not prepare the Bluetooth connection") from err
+
+        pending = self.message_handlers.pending_commands
+        key = (identifier, command_type, request_id)
+        if key in pending:
+            raise CombustionError("This Bluetooth command is already in progress")
+        response: asyncio.Future[bool | None] = asyncio.get_running_loop().create_future()
+        pending[key] = response
+        acknowledged = False
+        try:
+            async with asyncio.timeout(self.COMMAND_RESPONSE_TIMEOUT):
+                await ble_manager.write_request(identifier, client, request)
+                success = await response
+            if success is None:
+                raise CombustionError("Bluetooth disconnected before the probe replied")
+            acknowledged = True
+            if not success:
+                raise CombustionError("The probe rejected the command")
+        except TimeoutError as err:
+            raise CombustionError(
+                "Timed out waiting for the probe to acknowledge the command"
+            ) from err
+        except BleakError as err:
+            raise CombustionError("Could not send the command over Bluetooth") from err
+        finally:
+            try:
+                if request_id is None and not acknowledged:
+                    # Direct replies have no request ID. Reconnect before another write
+                    # so that a late reply cannot acknowledge the next command.
+                    await ble_manager.reset_uart_connection(identifier, client)
+            finally:
+                del pending[key]
 
     async def read_session_info(self, probe: Probe):
         target_device = self._get_best_route_to_probe(probe.serial_number)
@@ -391,7 +478,7 @@ class DeviceManager(BleManagerDelegate):
         device = self.find_device_by_ble_identifier(identifier)
         if device:
             device._update_connection_state(Device.ConnectionState.DISCONNECTED)
-            self.message_handlers.clear_handlers_for_device(identifier)
+        self.message_handlers.clear_handlers_for_device(identifier)
 
     def update_device_hw_revision(self, identifier: str, revision: str):
         if device := self.find_device_by_ble_identifier(identifier):
@@ -535,7 +622,11 @@ class DeviceManager(BleManagerDelegate):
 
     def handle_probe_uart_response(self, identifier: str, response: Response):
         """Probe direct message handling"""
-        if isinstance(response, LogResponse):
+        if response.command_type is not None:
+            self.message_handlers.resolve_command(
+                identifier, response.command_type, None, response.success
+            )
+        elif isinstance(response, LogResponse):
             self.update_device_with_log_response(identifier, response)
         elif isinstance(response, SetIDResponse):
             self.message_handlers.call_set_id_completion_handler(identifier, response)
@@ -544,8 +635,6 @@ class DeviceManager(BleManagerDelegate):
         elif isinstance(response, SessionInfoResponse):
             if response.success:
                 self.update_device_with_session_information(identifier, response.info)
-        elif isinstance(response, SetPredictionResponse):
-            self.message_handlers.call_set_prediction_completion_handler(identifier, response)
         elif isinstance(response, ReadOverTemperatureResponse):
             self.message_handlers.call_read_over_temperature_completion_handler(
                 identifier, response
@@ -574,8 +663,10 @@ class DeviceManager(BleManagerDelegate):
         #     return
 
     def handle_node_uart_response(self, identifier: str, response: NodeResponse):
-        if isinstance(response, NodeSetPredictionResponse):
-            self.message_handlers.call_node_set_prediction_completion_handler(identifier, response)
+        if response.command_type is not None:
+            self.message_handlers.resolve_command(
+                identifier, response.command_type, response.request_id, response.success
+            )
         elif isinstance(response, NodeReadFirmwareRevisionResponse):
             probe = self.find_probe_by_serial_number(serial_number=response.probe_serial_number)
             if probe:

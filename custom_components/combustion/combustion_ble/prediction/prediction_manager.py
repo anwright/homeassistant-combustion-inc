@@ -33,11 +33,14 @@ class PredictionManager:
     async def update_prediction_status(
         self, prediction_status: PredictionStatus, sequence_number: int
     ):
-        if self.previous_sequence_number is not None and self.previous_prediction_info is not None:
+        if previous := self.previous_prediction_info:
             if (
                 self.previous_sequence_number == sequence_number
+                and prediction_status.prediction_mode == previous.prediction_mode
+                and prediction_status.prediction_state == previous.prediction_state
+                and prediction_status.prediction_type == previous.prediction_type
                 and prediction_status.prediction_set_point_temperature
-                == self.previous_prediction_info.prediction_set_point_temperature
+                == previous.prediction_set_point_temperature
             ):
                 return
 
