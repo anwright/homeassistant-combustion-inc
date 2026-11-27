@@ -9,7 +9,9 @@ from homeassistant.exceptions import HomeAssistantError
 from custom_components.combustion import async_setup
 from custom_components.combustion.combustion_ble.ble_data.advertising_data import AdvertisingData
 from custom_components.combustion.combustion_ble.ble_data.food_safe_data import (
+    FoodSafeData,
     FoodSafeMode,
+    IntegratedProduct,
     Serving,
     SimplifiedProduct,
 )
@@ -30,6 +32,9 @@ from custom_components.combustion.sensor import SENSOR_TYPES, CombustionProbeEnt
 
 SERIAL = b"\x78\x56\x34\x12"
 SIMPLIFIED_CONFIG = b"\x08\x20" + bytes(8)
+# Configuration bytes from the Booster captures in upstream PR #122.
+CAPTURED_POULTRY = bytes.fromhex("010084c40fc0129c6904")
+CAPTURED_GROUND_MEATS = bytes.fromhex("1100e8840ec012541404")
 # Safe, zero log reduction, 45 seconds above threshold, sequence 0x01020304.
 SIMPLIFIED_STATUS = bytes.fromhex("01 68 01 20 18 10 08 00")
 BASE_STATUS = bytes(30)
@@ -68,7 +73,35 @@ def test_meatnet_hop_offset_and_optional_food_safe_fields(extended):
         assert message.probe_status.food_safe_status is None
 
 
-async def test_safe_cook_sensor_expires_without_status(hass):
+@pytest.mark.parametrize(
+    ("configuration", "expected_state", "expected_attributes"),
+    [
+        (bytes(10), "OFF", None),
+        (
+            bytes.fromhex("0000c605000000000000"),
+            "SAFE",
+            {"mode": "SIMPLIFIED", "product": "DEFAULT", "threshold_celsius": 73.9},
+        ),
+        (
+            CAPTURED_POULTRY,
+            "SAFE",
+            {"mode": "INTEGRATED", "product": "POULTRY", "target_log_reduction": 7.0},
+        ),
+        (
+            CAPTURED_GROUND_MEATS,
+            "SAFE",
+            {"mode": "INTEGRATED", "product": "MEATS_GROUND", "target_log_reduction": 6.5},
+        ),
+        (
+            b"\x19" + CAPTURED_POULTRY[1:],
+            "SAFE",
+            {"mode": "INTEGRATED", "product": 3},
+        ),
+    ],
+)
+async def test_safe_cook_sensor_expires_without_status(
+    hass, configuration, expected_state, expected_attributes
+):
     """A probe's temperature advertisements cannot keep a Safe Cook report fresh."""
     manager = DeviceManager()
     try:
@@ -76,7 +109,7 @@ async def test_safe_cook_sensor_expires_without_status(hass):
         probe = Probe(advertising, manager)
         manager.devices[probe.unique_identifier] = probe
         sensor = CombustionProbeEntity(hass, probe, {}, SENSOR_TYPES["food_safe"])
-        status = ProbeStatus.from_data(BASE_STATUS + SIMPLIFIED_CONFIG + SIMPLIFIED_STATUS)
+        status = ProbeStatus.from_data(BASE_STATUS + configuration + SIMPLIFIED_STATUS)
         with (
             patch(
                 "custom_components.combustion.combustion_ble.devices.probe.ensure_future",
@@ -89,13 +122,43 @@ async def test_safe_cook_sensor_expires_without_status(hass):
         ):
             probe._update_probe_status(status)
             assert sensor.available
-            assert sensor.native_value == "SAFE"
-            assert sensor.extra_state_attributes["seconds_above_threshold"] == 45
+            assert sensor.native_value == expected_state
+            if expected_attributes is None:
+                assert sensor.extra_state_attributes is None
+            else:
+                assert sensor.extra_state_attributes["seconds_above_threshold"] == 45
+                for key, value in expected_attributes.items():
+                    assert sensor.extra_state_attributes[key] == value
 
             clock.return_value += probe.STATUS_NOTIFICATION_STALE_TIMEOUT + 1
             probe.update_with_advertising(advertising, False, -40, "AA")
             assert not sensor.available
             assert sensor.native_value is None
+    finally:
+        await manager.async_stop()
+
+
+def test_cooked_and_chilled_cannot_reuse_a_served_immediately_preset():
+    with pytest.raises(ValueError, match="served immediately"):
+        FoodSafeData.encode_integrated_preset(IntegratedProduct.POULTRY, Serving.COOKED_AND_CHILLED)
+
+
+async def test_safe_cook_capture_logs_payload_changes(caplog):
+    logger = "custom_components.combustion.combustion_ble.devices.probe.food_safe"
+    manager = DeviceManager()
+    try:
+        advertising = AdvertisingData.from_bleak_data(b"\x01" + SERIAL + bytes(17))
+        probe = Probe(advertising, manager)
+        manager.devices[probe.unique_identifier] = probe
+        with caplog.at_level("DEBUG", logger=logger):
+            for configuration in (CAPTURED_POULTRY, CAPTURED_POULTRY, CAPTURED_GROUND_MEATS):
+                report = ProbeStatus.from_data(BASE_STATUS + configuration + bytes(8))
+                probe._update_food_safe_report(report)
+
+        assert [record.getMessage() for record in caplog.records if record.name == logger] == [
+            "Safe Cook configuration for probe 12345678: 010084c40fc0129c6904",
+            "Safe Cook configuration for probe 12345678: 1100e8840ec012541404",
+        ]
     finally:
         await manager.async_stop()
 
@@ -107,8 +170,15 @@ async def test_safe_cook_sensor_expires_without_status(hass):
         (
             "configure_food_safe",
             7,
-            {"product": "ANY_POULTRY", "serving": "COOKED_AND_CHILLED"},
-            SIMPLIFIED_CONFIG,
+            {"product": "ANY_POULTRY", "serving": "SERVED_IMMEDIATELY"},
+            CAPTURED_POULTRY,
+            True,
+        ),
+        (
+            "configure_food_safe",
+            7,
+            {"product": "GROUND_MEATS", "serving": "SERVED_IMMEDIATELY"},
+            CAPTURED_GROUND_MEATS,
             True,
         ),
         ("reset_food_safe", 8, {}, b"", True),

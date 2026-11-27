@@ -8,7 +8,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.util.unit_conversion import TemperatureConverter
 
-from .combustion_ble.ble_data.food_safe_data import Serving, SimplifiedProduct
+from .combustion_ble.ble_data.food_safe_data import IntegratedProduct, Serving
 from .combustion_ble.ble_data.prediction_mode import PredictionMode
 from .combustion_ble.device_manager import DeviceManager
 from .combustion_ble.devices.probe import Probe
@@ -25,10 +25,15 @@ SET_PREDICTION_SCHEMA = PROBE_SCHEMA.extend(
         vol.Optional("unit"): vol.In((UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)),
     }
 )
+FOOD_SAFE_PRODUCTS = {
+    # Keep the action values already used by dashboards and automations.
+    "ANY_POULTRY": IntegratedProduct.POULTRY,
+    "GROUND_MEATS": IntegratedProduct.MEATS_GROUND,
+}
 CONFIGURE_FOOD_SAFE_SCHEMA = PROBE_SCHEMA.extend(
     {
-        vol.Required("product"): vol.In(SimplifiedProduct.__members__),
-        vol.Required("serving"): vol.In(Serving.__members__),
+        vol.Required("product"): vol.In(FOOD_SAFE_PRODUCTS),
+        vol.Required("serving"): vol.In((Serving.SERVED_IMMEDIATELY.name,)),
     }
 )
 
@@ -77,8 +82,10 @@ def async_register_services(hass: HomeAssistant) -> None:
         manager, probe = _get_probe(hass, call.data[ATTR_DEVICE_ID])
         try:
             await manager.configure_food_safe(
-                probe, SimplifiedProduct[call.data["product"]], Serving[call.data["serving"]]
+                probe, FOOD_SAFE_PRODUCTS[call.data["product"]], Serving[call.data["serving"]]
             )
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
         except CombustionError as err:
             raise HomeAssistantError(str(err)) from err
 

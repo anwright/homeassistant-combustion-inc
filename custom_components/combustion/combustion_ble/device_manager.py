@@ -9,7 +9,7 @@ from .ble_data.advertising_data import (
     AdvertisingData,
     CombustionProductType,
 )
-from .ble_data.food_safe_data import FoodSafeData, Serving, SimplifiedProduct
+from .ble_data.food_safe_data import FoodSafeData, IntegratedProduct, Serving
 from .ble_data.gauge_advertising_data import GaugeAdvertisingData
 from .ble_data.hop_count import HopCount
 from .ble_data.prediction_mode import PredictionMode
@@ -292,13 +292,11 @@ class DeviceManager(BleManagerDelegate):
         await self._send_probe_command(probe, SetPredictionRequest(temperature_celsius, mode))
 
     async def configure_food_safe(
-        self, probe: Probe, product: SimplifiedProduct, serving: Serving
+        self, probe: Probe, product: IntegratedProduct, serving: Serving
     ) -> None:
-        """Configure the probe's Simplified Food Safe program."""
-        await self._send_probe_command(
-            probe,
-            Request(FoodSafeData.encode_simplified(product, serving), MessageType.CONFIGURE_FOOD_SAFE),
-        )
+        """Configure an Integrated Food Safe program using a captured preset."""
+        payload = FoodSafeData.encode_integrated_preset(product, serving)
+        await self._send_probe_command(probe, Request(payload, MessageType.CONFIGURE_FOOD_SAFE))
         probe.invalidate_food_safe_report()
 
     async def reset_food_safe(self, probe: Probe) -> None:

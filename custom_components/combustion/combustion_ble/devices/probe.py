@@ -2,12 +2,13 @@
 
 import asyncio
 from datetime import datetime
+import logging
 from time import monotonic
 from typing import TYPE_CHECKING, Coroutine, Optional
 
 from ..ble_data import AdvertisingData, CombustionProductType
 from ..ble_data.battery_status_virtual_sensors import BatteryStatus
-from ..ble_data.food_safe_data import FoodSafeData, FoodSafeMode
+from ..ble_data.food_safe_data import FoodSafeData
 from ..ble_data.food_safe_state import FoodSafeStatus
 from ..ble_data.hop_count import HopCount
 from ..ble_data.mode_id import ProbeColor, ProbeID, ProbeMode
@@ -27,6 +28,9 @@ from ..utilities.monitor import Monitorable, RemoveListener, UpdateListener
 
 if TYPE_CHECKING:
     from ..device_manager import DeviceManager
+
+
+_FOOD_SAFE_LOGGER = logging.getLogger(f"{__name__}.food_safe")
 
 
 class VirtualTemperatures:
@@ -119,6 +123,7 @@ class Probe(Device):
         self._prediction_info: Monitorable[Optional[PredictionInfo]] = Monitorable(None)
         self._food_safe_report: tuple[FoodSafeData, FoodSafeStatus] | None = None
         self._food_safe_updated_at = 0.0
+        self._last_logged_food_safe_configuration: bytes | None = None
         self._virtual_temperatures: Monitorable[VirtualTemperatures] = Monitorable(
             VirtualTemperatures()
         )
@@ -161,7 +166,7 @@ class Probe(Device):
 
     @property
     def food_safe_report(self) -> tuple[FoodSafeData, FoodSafeStatus] | None:
-        """Return the latest Simplified report while status notifications are fresh."""
+        """Return the latest Food Safe report while status notifications are fresh."""
         if monotonic() - self._food_safe_updated_at > self.STATUS_NOTIFICATION_STALE_TIMEOUT:
             return None
         return self._food_safe_report
@@ -169,6 +174,28 @@ class Probe(Device):
     def invalidate_food_safe_report(self) -> None:
         """Discard the prior report after an acknowledged configure or reset command."""
         self._food_safe_report = None
+
+    def _update_food_safe_report(self, status: ProbeStatus) -> None:
+        configuration = status.food_safe_configuration
+        if (
+            configuration is not None
+            and configuration != self._last_logged_food_safe_configuration
+            and _FOOD_SAFE_LOGGER.isEnabledFor(logging.DEBUG)
+        ):
+            _FOOD_SAFE_LOGGER.debug(
+                "Safe Cook configuration for probe %s: %s",
+                self.serial_number_string,
+                configuration.hex(),
+            )
+            self._last_logged_food_safe_configuration = configuration
+
+        data = status.food_safe_data
+        progress = status.food_safe_status
+        if data is not None and progress is not None:
+            self._food_safe_report = (data, progress)
+            self._food_safe_updated_at = monotonic()
+        elif data is not None or progress is not None:
+            self._food_safe_report = None
 
     @property
     def batery_status(self) -> BatteryStatus:
@@ -398,17 +425,7 @@ class Probe(Device):
         updated = False
         if device_status.mode_id.mode == ProbeMode.NORMAL:
             if self._should_update_normal_mode(hop_count):
-                food_safe_data = device_status.food_safe_data
-                food_safe_status = device_status.food_safe_status
-                if food_safe_data is not None or food_safe_status is not None:
-                    self._food_safe_report = None
-                    if (
-                        food_safe_data is not None
-                        and food_safe_data.food_safe_mode is FoodSafeMode.SIMPLIFIED
-                        and food_safe_status is not None
-                    ):
-                        self._food_safe_report = (food_safe_data, food_safe_status)
-                        self._food_safe_updated_at = monotonic()
+                self._update_food_safe_report(device_status)
                 self._update_id_color_battery(
                     device_status.mode_id.id,
                     device_status.mode_id.color,

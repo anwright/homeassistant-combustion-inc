@@ -42,7 +42,7 @@ set_prediction:
 
 configure_food_safe:
   name: Configure Safe Cook
-  description: Select the Simplified Safe Cook program for a Combustion probe.
+  description: Set an Integrated Safe Cook preset for a Combustion probe.
   fields:
     device_id:
       name: Probe
@@ -57,32 +57,10 @@ configure_food_safe:
       selector:
         select:
           options:
-            - label: Default
-              value: DEFAULT
-            - label: Any poultry
+            - label: Poultry
               value: ANY_POULTRY
-            - label: Beef cuts
-              value: BEEF_CUTS
-            - label: Pork cuts
-              value: PORK_CUTS
-            - label: Veal cuts
-              value: VEAL_CUTS
-            - label: Lamb cuts
-              value: LAMB_CUTS
             - label: Ground meats
               value: GROUND_MEATS
-            - label: Fresh or smoked ham
-              value: HAM_FRESH_SMOKED
-            - label: Cooked and reheated ham
-              value: HAM_COOKED
-            - label: Eggs
-              value: EGGS
-            - label: Fish and shellfish
-              value: FISH
-            - label: Leftovers
-              value: LEFTOVERS
-            - label: Casseroles
-              value: CASSEROLES
     serving:
       name: Serving
       required: true
@@ -91,8 +69,6 @@ configure_food_safe:
           options:
             - label: Served immediately
               value: SERVED_IMMEDIATELY
-            - label: Cooked and chilled
-              value: COOKED_AND_CHILLED
 
 reset_food_safe:
   name: Reset Safe Cook

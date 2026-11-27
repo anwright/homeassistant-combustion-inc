@@ -41,22 +41,20 @@ class SimplifiedProduct(Product):
 class IntegratedProduct(Product):
     """Selected product for food-safety using the integrated mode."""
 
-    DEFAULT = 0x00
-    BEEF = 0x01
-    BEEF_GROUND = 0x02
-    CHICKEN = 0x03
-    CHICKEN_GROUND = 0x04
-    PORK = 0x05
-    PORK_GROUND = 0x06
-    HAM = 0x07
-    HAM_GROUND = 0x08
-    TURKEY = 0x09
-    TURKEY_GROUND = 0xA
-    LAMB = 0xB
-    LAMB_GROUND = 0xC
-    FISH = 0xD
-    FISH_GROUND = 0xE
-    DAIRY = 0xF
+    POULTRY = 0
+    MEATS = 1
+    MEATS_GROUND = 2
+    POULTRY_GROUND = 4
+    SEAFOOD = 13
+    SEAFOOD_GROUND = 14
+    MILK = 15
+    OTHER = 16
+    SEAFOOD_STUFFED = 17
+    EGGS = 18
+    EGG_YOLK = 19
+    EGG_WHITE = 20
+    CREAMS = 21
+    ICE_CREAM_MIX_OR_EGGNOG = 22
     CUSTOM = 0x3FF
 
 
@@ -68,19 +66,34 @@ class Serving(Enum):
     COOKED_AND_CHILLED = 1
 
 
+# App programs captured through a Booster on 2026-11-21. Use the exact
+# configuration bytes so every calculation parameter matches the capture.
+# https://github.com/legrego/homeassistant-combustion/pull/122
+_INTEGRATED_PRESETS = {
+    (IntegratedProduct.POULTRY, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "010084c40fc0129c6904"
+    ),
+    (IntegratedProduct.MEATS_GROUND, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "1100e8840ec012541404"
+    ),
+}
+
+
 class FoodSafeData:
     LENGTH = 10
 
     def __init__(
         self,
         food_safe_mode: FoodSafeMode,
-        product: Product,
+        product: Product | int,
         serving: Serving,
         selected_threshold_reference_temperature: float,
         z_value: float,
         reference_temperature: float,
         d_value_at_rt: float,
         target_log_reduction: float,
+        *,
+        program_set: bool = True,
     ) -> None:
         self.food_safe_mode = food_safe_mode
         self.product = product
@@ -90,14 +103,14 @@ class FoodSafeData:
         self.reference_temperature = reference_temperature
         self.d_value_at_rt = d_value_at_rt
         self.target_log_reduction = target_log_reduction
+        self.program_set = program_set
 
-    @classmethod
-    def encode_simplified(cls, product: SimplifiedProduct, serving: Serving) -> bytes:
-        """Encode a Simplified program, whose calculation rules are set by firmware."""
-        if not isinstance(product, SimplifiedProduct) or not isinstance(serving, Serving):
-            raise ValueError("Choose a Simplified food category and serving option")
-        settings = (serving.value << 13) | (product.value << 3)
-        return settings.to_bytes(cls.LENGTH, "little")
+    @staticmethod
+    def encode_integrated_preset(product: IntegratedProduct, serving: Serving) -> bytes:
+        """Return the captured configuration for this food and serving option."""
+        if (payload := _INTEGRATED_PRESETS.get((product, serving))) is None:
+            raise ValueError("Safe Cook supports Poultry and Ground Meats served immediately")
+        return payload
 
     @classmethod
     def from_raw(cls, data: bytes) -> "FoodSafeData | None":
@@ -106,13 +119,16 @@ class FoodSafeData:
         settings = int.from_bytes(data, "little")
         try:
             mode = FoodSafeMode(settings & 0x7)
-            product_type = (
-                SimplifiedProduct if mode is FoodSafeMode.SIMPLIFIED else IntegratedProduct
-            )
-            product = product_type((settings >> 3) & 0x3FF)
             serving = Serving((settings >> 13) & 0x7)
         except ValueError:
             return None
+        product_type = SimplifiedProduct if mode is FoodSafeMode.SIMPLIFIED else IntegratedProduct
+        product_code = (settings >> 3) & 0x3FF
+        try:
+            product = product_type(product_code)
+        except ValueError:
+            # Deprecated and unfamiliar product IDs still carry valid safety status.
+            product = product_code
         return cls(
             food_safe_mode=mode,
             product=product,
@@ -122,4 +138,5 @@ class FoodSafeData:
             reference_temperature=((settings >> 42) & 0x1FFF) / 20,
             d_value_at_rt=((settings >> 55) & 0x1FFF) / 20,
             target_log_reduction=((settings >> 68) & 0xFF) / 10,
+            program_set=settings != 0,
         )

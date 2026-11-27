@@ -6,6 +6,7 @@ from enum import Enum, unique
 
 @unique
 class FoodSafeState(Enum):
+    OFF = -1  # Derived from an all-zero configuration, outside the wire state field.
     NOT_SAFE = 0
     SAFE = 1
     SAFETY_IMPOSSIBLE = 2

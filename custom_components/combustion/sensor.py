@@ -11,6 +11,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
+from .combustion_ble.ble_data.food_safe_data import FoodSafeMode, Product
 from .combustion_ble.ble_data.food_safe_state import FoodSafeState
 from .combustion_ble.ble_data.prediction_mode import PredictionMode
 from .combustion_ble.ble_data.prediction_state import PredictionState
@@ -569,13 +570,19 @@ class CombustionProbeEntity(SensorEntity):
         if report is None:
             return None
         config, status = report
-        return {
+        if not config.program_set:
+            return None
+        attributes = {
             "mode": config.food_safe_mode.name,
-            "product": config.product.name,
+            "product": config.product.name if isinstance(config.product, Product) else config.product,
             "serving": config.serving.name,
+            "threshold_celsius": config.selected_threshold_reference_temperature,
             "seconds_above_threshold": status.seconds_above_threshold,
             "log_reduction": status.log_reduction,
         }
+        if config.food_safe_mode is FoodSafeMode.INTEGRATED:
+            attributes["target_log_reduction"] = config.target_log_reduction
+        return attributes
 
     @property
     def native_unit_of_measurement(self) -> str | None:
@@ -648,7 +655,10 @@ class CombustionProbeEntity(SensorEntity):
             return convert_temp(self.device.prediction_info.estimated_core_temperature, self.unit_type) if self.device.prediction_info else None
         elif state_id == "food_safe":
             report = self.device.food_safe_report
-            return report[1].state.name if report is not None else None
+            if report is None:
+                return None
+            config, status = report
+            return status.state.name if config.program_set else FoodSafeState.OFF.name
         elif state_id == "hop_count":
             # 0 = direct, 1..4 = via MeatNet hops
             return getattr(self.device, "_hops", None)

@@ -23,6 +23,7 @@ class ProbeStatus:
         prediction_status: PredictionStatus,
         food_safe_data: FoodSafeData | None,
         food_safe_status: FoodSafeStatus | None = None,
+        food_safe_configuration: bytes | None = None,
     ):
         self.min_sequence_number = min_sequence_number
         self.max_sequence_number = max_sequence_number
@@ -32,6 +33,7 @@ class ProbeStatus:
         self.prediction_status = prediction_status
         self.food_safe_data = food_safe_data
         self.food_safe_status = food_safe_status
+        self.food_safe_configuration = food_safe_configuration
 
     @classmethod
     def from_data(cls, data):
@@ -50,8 +52,10 @@ class ProbeStatus:
 
         food_safe_data = None
         food_safe_status = None
+        food_safe_configuration = None
         if len(data) >= cls.FOOD_SAFE_STATUS_END:
-            food_safe_data = FoodSafeData.from_raw(data[cls.BASE_LENGTH:cls.FOOD_SAFE_DATA_END])
+            food_safe_configuration = bytes(data[cls.BASE_LENGTH:cls.FOOD_SAFE_DATA_END])
+            food_safe_data = FoodSafeData.from_raw(food_safe_configuration)
             food_safe_status = FoodSafeStatus.from_raw(
                 data[cls.FOOD_SAFE_DATA_END:cls.FOOD_SAFE_STATUS_END]
             )
@@ -65,4 +69,5 @@ class ProbeStatus:
             prediction_status,
             food_safe_data=food_safe_data,
             food_safe_status=food_safe_status,
+            food_safe_configuration=food_safe_configuration,
         )

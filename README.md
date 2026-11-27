@@ -43,7 +43,7 @@ data:
 
 ## Safe Cook
 
-In **Developer Tools → Actions**, use **Combustion Inc: Configure Safe Cook** to choose a probe, food category, and serving option. The action selects Simplified mode, in which the probe firmware determines the cooking rules for the selected category. **Reset Safe Cook** clears progress and keeps the program. The probe can report `SAFE` again immediately if it still meets the program's conditions.
+In **Developer Tools → Actions**, use **Combustion Inc: Configure Safe Cook** to set an Integrated program. It offers Poultry (`ANY_POULTRY`) and Ground Meats (`GROUND_MEATS`), both with `SERVED_IMMEDIATELY`, using [presets captured from the Combustion app](https://github.com/legrego/homeassistant-combustion/pull/122). Use the Combustion app to set other programs. **Reset Safe Cook** clears progress and keeps the program. The probe can report `SAFE` again immediately if it still meets the program's conditions.
 
 ```yaml
 action: combustion.configure_food_safe
@@ -53,7 +53,19 @@ data:
   serving: SERVED_IMMEDIATELY
 ```
 
-Both actions require an active Bluetooth route, either directly or through MeatNet. The **Safe Cook** sensor reports `NOT_SAFE`, `SAFE`, or `SAFETY_IMPOSSIBLE` from the probe. Its attributes show the program and progress. It is unavailable until the probe reports fresh Simplified status.
+Both actions require an active Bluetooth route, either directly or through MeatNet. The **Safe Cook** sensor reads both Simplified and Integrated reports. It shows `OFF` when the probe reports the all-zero configuration, or `NOT_SAFE`, `SAFE`, or `SAFETY_IMPOSSIBLE` for an active program. For Integrated programs its attributes also include the target log reduction. The sensor is unavailable without a fresh report.
+
+### Capture additional Safe Cook presets
+
+With the probe awake and its Safe Cook sensor available, run this action in **Developer Tools → Actions** in YAML mode.
+
+```yaml
+action: logger.set_level
+data:
+  custom_components.combustion.combustion_ble.devices.probe.food_safe: debug
+```
+
+Choose a food and serving option in the Combustion app and apply it to the probe. Search **Settings → System → Logs** for `Safe Cook configuration for probe`. Copy the 20 hex characters at the end of the line and record the food and serving labels from the app. The logger writes a line on the first report and whenever the 10 configuration bytes change. To log the same preset again, apply a different preset first. Set the logger back to `warning` when finished.
 
 ## Credits
 This integration uses a bundled copy of the excellent Python library [combustion_ble](https://github.com/legrego/combustion_ble).
