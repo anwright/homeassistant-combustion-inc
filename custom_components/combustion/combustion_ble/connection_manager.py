@@ -22,7 +22,7 @@ class ConnectionManager:
         self.PROBE_STATUS_STALE_TIMEOUT = 10.0
         self.STALE_CONNECTION_TIMEOUT_SECONDS = 30.0
         self._probe_connected_at: dict[str, datetime] = {}
-        self.stale_disconnect_tasks: dict[str, asyncio.Task] = {}
+        self.probe_disconnect_tasks: dict[int, asyncio.Task] = {}
         # Cooldown windows to avoid hammering the BLE stack on repeated failures.
         self._probe_connect_backoff_until: dict[str, datetime] = {}
         self._node_connect_backoff_until: dict[str, datetime] = {}
@@ -82,11 +82,8 @@ class ConnectionManager:
                 last_activity != datetime.min
                 and (datetime.now() - last_activity).total_seconds()
                 > self.STALE_CONNECTION_TIMEOUT_SECONDS
-                and serial not in self.stale_disconnect_tasks
             ):
-                self.stale_disconnect_tasks[serial] = asyncio.create_task(
-                    self._disconnect_stalled_probe(probe)
-                )
+                self._schedule_probe_disconnect(probe, "after stale status notifications")
             return
 
         # Avoid repeated connect storms if the probe (or the host) is currently refusing connects.
@@ -116,22 +113,37 @@ class ConnectionManager:
                 self.connect_probe_after_delay(probe)
             )
 
-    async def _disconnect_stalled_probe(self, probe: "Probe") -> None:
-        """Release a silent connection so the next advertisement can select a proxy."""
+    def _schedule_probe_disconnect(self, probe: "Probe", reason: str) -> None:
+        serial = probe.serial_number
+        if (
+            serial not in self.probe_disconnect_tasks
+            and not self.device_manager.is_probe_command_in_progress(probe)
+        ):
+            self.probe_disconnect_tasks[serial] = asyncio.create_task(
+                self._disconnect_probe(probe, reason)
+            )
+
+    async def _disconnect_probe(self, probe: "Probe", reason: str) -> None:
+        """Release the direct link when a probe command isn't using it."""
+        # A command may have started since this task was queued.
+        if self.device_manager.is_probe_command_in_progress(probe):
+            self.probe_disconnect_tasks.pop(probe.serial_number, None)
+            return
+
         serial = probe.serial_number_string
         identifier = probe.ble_identifier
         try:
-            LOGGER.debug("Disconnecting probe %s after stale status notifications", serial)
+            LOGGER.debug("Disconnecting probe %s %s", serial, reason)
             await probe.disconnect()
             if identifier and probe.connection_state == Device.ConnectionState.CONNECTED:
                 if BleManager.shared.get_connected_peripheral(identifier) is None:
                     self.device_manager.did_disconnect_from(identifier)
         except Exception:
-            LOGGER.exception("Failed to release stalled probe connection for %s", serial)
+            LOGGER.exception("Failed to release probe connection for %s", serial)
         finally:
             # Give a failed disconnect time to settle before trying again.
             self._probe_connected_at[serial] = datetime.now()
-            self.stale_disconnect_tasks.pop(serial, None)
+            self.probe_disconnect_tasks.pop(probe.serial_number, None)
 
     def clear_handlers_for_probe(self, probe: "Probe", msg: str = "None"):
         """Clear all handlers for the given probe."""
@@ -170,7 +182,7 @@ class ConnectionManager:
                 and node is not None
                 and node.rssi > updated_probe.rssi
             ):
-                ensure_future(updated_probe.disconnect(), "probe.disconnect[prefer_meatnet]")
+                self._schedule_probe_disconnect(updated_probe, "to use the stronger MeatNet route")
 
     def get_probe_with_serial(self, serial: str) -> Optional["Probe"]:
         probes = self.device_manager.get_probes()

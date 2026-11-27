@@ -6,6 +6,10 @@ class CharacteristicMissingError(CombustionError):
     """Raised when a characteristic is missing."""
 
 
+class CommandReplyMissingError(CombustionError):
+    """Raised when a command loses its Bluetooth link or times out before a reply."""
+
+
 class DFUNotImplementedError(NotImplementedError, CombustionError):
     """Raised when a DFU Operation is attempted."""
 

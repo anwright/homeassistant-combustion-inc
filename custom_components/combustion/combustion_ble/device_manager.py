@@ -19,7 +19,7 @@ from .connection_manager import ConnectionManager
 from .devices.device import Device
 from .devices.meat_net_node import MeatNetNode
 from .devices.probe import Probe
-from .exceptions import CombustionError, DFUNotImplementedError
+from .exceptions import CommandReplyMissingError, CombustionError, DFUNotImplementedError
 from .logger import LOGGER
 from .message_handlers import MessageHandlers
 from .uart import (
@@ -129,10 +129,10 @@ class DeviceManager(BleManagerDelegate):
 
         connection_tasks = [
             *self.connection_manager.connection_timers.values(),
-            *self.connection_manager.stale_disconnect_tasks.values(),
+            *self.connection_manager.probe_disconnect_tasks.values(),
         ]
         self.connection_manager.connection_timers.clear()
-        self.connection_manager.stale_disconnect_tasks.clear()
+        self.connection_manager.probe_disconnect_tasks.clear()
         for task in connection_tasks:
             task.cancel()
         if connection_tasks:
@@ -311,11 +311,42 @@ class DeviceManager(BleManagerDelegate):
         await self._send_probe_command(probe, Request(b"", MessageType.RESET_FOOD_SAFE))
         probe.invalidate_food_safe_report()
 
+    def is_probe_command_in_progress(self, probe: Probe) -> bool:
+        """Return whether a command owns the probe's connection route."""
+        return probe.serial_number in self._probes_sending_commands
+
     async def _send_probe_command(self, probe: Probe, request: Request) -> None:
         serial = probe.serial_number
-        if serial in self._probes_sending_commands:
+        if self.is_probe_command_in_progress(probe):
             raise CombustionError("A command for this probe is already in progress")
 
+        self._probes_sending_commands.add(serial)
+        try:
+            disconnect_task = self.connection_manager.probe_disconnect_tasks.get(serial)
+            if disconnect_task is not None:
+                # A handoff already underway can finish before choosing a route.
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(disconnect_task), self.COMMAND_RESPONSE_TIMEOUT
+                    )
+                except TimeoutError as err:
+                    raise CombustionError("Bluetooth is still switching connection routes") from err
+
+            try:
+                await self._send_probe_command_once(probe, request)
+            except CommandReplyMissingError as err:
+                LOGGER.debug(
+                    "Retrying command 0x%02x for probe %s: %s",
+                    request.message_type,
+                    probe.serial_number_string,
+                    err,
+                )
+                await self._send_probe_command_once(probe, request)
+        finally:
+            self._probes_sending_commands.remove(serial)
+
+    async def _send_probe_command_once(self, probe: Probe, request: Request) -> None:
+        serial = probe.serial_number
         target = self._get_best_route_to_probe(serial) or probe
         identifier = target.ble_identifier
         if not identifier:
@@ -331,11 +362,7 @@ class DeviceManager(BleManagerDelegate):
             )
             request_id = outgoing_request.request_id
 
-        self._probes_sending_commands.add(serial)
-        try:
-            await self._write_command(identifier, outgoing_request, command_type, request_id)
-        finally:
-            self._probes_sending_commands.remove(serial)
+        await self._write_command(identifier, outgoing_request, command_type, request_id)
 
     async def _write_command(
         self,
@@ -362,15 +389,17 @@ class DeviceManager(BleManagerDelegate):
                 await ble_manager.write_request(identifier, client, request)
                 success = await response
             if success is None:
-                raise CombustionError("Bluetooth disconnected before the probe replied")
+                raise CommandReplyMissingError("Bluetooth disconnected before the probe replied")
             acknowledged = True
             if not success:
                 raise CombustionError("The probe rejected the command")
         except TimeoutError as err:
-            raise CombustionError(
+            raise CommandReplyMissingError(
                 "Timed out waiting for the probe to acknowledge the command"
             ) from err
         except BleakError as err:
+            if response.done() and not response.cancelled() and response.result() is None:
+                raise CommandReplyMissingError("Bluetooth disconnected before the probe replied") from err
             raise CombustionError("Could not send the command over Bluetooth") from err
         finally:
             try:

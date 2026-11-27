@@ -17,12 +17,14 @@ from custom_components.combustion.combustion_ble.ble_data.food_safe_data import 
 )
 from custom_components.combustion.combustion_ble.ble_data.food_safe_state import FoodSafeState
 from custom_components.combustion.combustion_ble.ble_data.hop_count import HopCount
+from custom_components.combustion.combustion_ble.ble_data.prediction_mode import PredictionMode
 from custom_components.combustion.combustion_ble.ble_data.probe_status import ProbeStatus
 from custom_components.combustion.combustion_ble.ble_manager import BleManager
 from custom_components.combustion.combustion_ble.device_manager import DeviceManager
 from custom_components.combustion.combustion_ble.devices.device import Device
 from custom_components.combustion.combustion_ble.devices.meat_net_node import MeatNetNode
 from custom_components.combustion.combustion_ble.devices.probe import Probe
+from custom_components.combustion.combustion_ble.exceptions import CommandReplyMissingError
 from custom_components.combustion.combustion_ble.uart.meatnet.node_uart_message import (
     NodeUARTMessage,
 )
@@ -247,7 +249,9 @@ async def test_food_safe_action(
         with (
             patch("custom_components.combustion.services.dr.async_get", return_value=registry),
             patch.object(BleManager.shared, "connect_for_uart", AsyncMock(return_value=client)),
-            patch.object(BleManager.shared, "write_request", AsyncMock(side_effect=write_request)),
+            patch.object(
+                BleManager.shared, "write_request", AsyncMock(side_effect=write_request)
+            ) as write,
         ):
             data = {"device_id": "probe-id", **parameters}
             if success:
@@ -255,6 +259,115 @@ async def test_food_safe_action(
             else:
                 with pytest.raises(HomeAssistantError, match="rejected"):
                     await hass.services.async_call(DOMAIN, action, data, blocking=True)
+            write.assert_awaited_once()
         assert not manager.message_handlers.pending_commands
+    finally:
+        await manager.async_stop()
+
+
+@pytest.mark.parametrize(
+    ("operation", "args", "command_type", "payload"),
+    [
+        ("set_prediction", (PredictionMode.TIME_TO_REMOVAL, 55), 5, b"\x26\x06"),
+        (
+            "configure_food_safe",
+            (IntegratedProduct.POULTRY, Serving.SERVED_IMMEDIATELY),
+            7,
+            CAPTURED_POULTRY,
+        ),
+        ("reset_food_safe", (), 8, b""),
+        ("disable_food_safe", (), 7, bytes(10)),
+    ],
+)
+async def test_pending_command_defers_handoff_and_retries_after_disconnect(
+    operation, args, command_type, payload
+):
+    """A queued handoff cannot interrupt a command. A dropped link allows a retry."""
+    manager = DeviceManager()
+    try:
+        advertising = AdvertisingData.from_bleak_data(b"\x01" + SERIAL + bytes(17))
+        probe = Probe(advertising, manager, rssi=-70, identifier="AA")
+        node = MeatNetNode(None, manager, True, -40, "BB")
+        node.update_networked_probe(probe)
+        for device in (probe, node):
+            device.connection_state = Device.ConnectionState.CONNECTED
+            manager.devices[device.unique_identifier] = device
+        manager.enable_meatnet()
+
+        connection_manager = manager.connection_manager
+        connection_manager.received_status_for(probe, direct_connection=False)
+        assert probe.serial_number in connection_manager.probe_disconnect_tasks
+        routes = []
+
+        async def write_request(identifier, client, request):
+            routes.append(identifier)
+            assert request.data[4] == command_type
+            if identifier == "AA":
+                assert request.payload == payload
+                connection_manager.received_status_for(probe, direct_connection=False)
+                assert not connection_manager.probe_disconnect_tasks
+                manager.did_disconnect_from("AA")
+            else:
+                assert identifier == "BB"
+                assert request.data[9:] == bytes((len(payload) + 4,)) + SERIAL + payload
+                body = (
+                    bytes((0x80 | command_type,))
+                    + request.request_id.to_bytes(4, "little")
+                    + bytes(4)
+                    + b"\x01\x00"
+                )
+                manager.handle_uart_data(identifier, uart_frame(body))
+
+        with (
+            patch.object(probe, "disconnect", AsyncMock()) as disconnect,
+            patch.object(BleManager.shared, "connect_for_uart", AsyncMock(return_value=object())),
+            patch.object(BleManager.shared, "write_request", AsyncMock(side_effect=write_request)),
+        ):
+            await getattr(manager, operation)(probe, *args)
+            disconnect.assert_not_awaited()
+
+        assert routes == ["AA", "BB"]
+        assert not manager.message_handlers.pending_commands
+        assert not manager.is_probe_command_in_progress(probe)
+    finally:
+        await manager.async_stop()
+
+
+@pytest.mark.parametrize("reply_on_retry", [True, False])
+async def test_missing_command_reply_retries_once(reply_on_retry):
+    """A timeout on a direct link opens a fresh connection for one retry."""
+    manager = DeviceManager()
+    try:
+        manager.COMMAND_RESPONSE_TIMEOUT = 0
+        advertising = AdvertisingData.from_bleak_data(b"\x01" + SERIAL + bytes(17))
+        probe = Probe(advertising, manager, identifier="AA")
+        manager.devices[probe.unique_identifier] = probe
+        clients = [object(), object()]
+        attempts = []
+
+        async def write_request(identifier, client, request):
+            assert request.data[4:] == b"\x08\x00"
+            attempts.append(client)
+            if len(attempts) == 2 and reply_on_retry:
+                manager.handle_uart_data(identifier, uart_frame(b"\x08\x01\x00"))
+
+        with (
+            patch.object(
+                BleManager.shared, "connect_for_uart", AsyncMock(side_effect=clients)
+            ),
+            patch.object(BleManager.shared, "write_request", AsyncMock(side_effect=write_request)),
+            patch.object(BleManager.shared, "reset_uart_connection", AsyncMock()) as reset,
+        ):
+            if reply_on_retry:
+                await manager.reset_food_safe(probe)
+                reset.assert_awaited_once_with("AA", clients[0])
+            else:
+                with pytest.raises(CommandReplyMissingError, match="Timed out"):
+                    await manager.reset_food_safe(probe)
+                assert reset.await_count == 2
+
+        assert attempts == clients
+        assert not manager.message_handlers.pending_commands
+        assert not manager.is_probe_command_in_progress(probe)
     finally:
         await manager.async_stop()

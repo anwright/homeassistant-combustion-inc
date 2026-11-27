@@ -125,9 +125,12 @@ def test_connected_probe_uses_advertising_when_notifications_go_stale():
 
 
 async def test_stalled_probe_connection_is_released_for_proxy_failover():
-    device_manager = SimpleNamespace(did_disconnect_from=Mock())
+    device_manager = SimpleNamespace(
+        did_disconnect_from=Mock(), is_probe_command_in_progress=Mock(return_value=False)
+    )
     connection_manager = ConnectionManager(device_manager)
     probe = SimpleNamespace(
+        serial_number=0xDEADBEEF,
         serial_number_string="DEADBEEF",
         ble_identifier="AA",
         is_connectable=True,
@@ -136,23 +139,28 @@ async def test_stalled_probe_connection_is_released_for_proxy_failover():
     )
     connection_manager.note_connect_succeeded(probe)
     connection_manager.received_probe_advertising(probe)
-    assert not connection_manager.stale_disconnect_tasks
+    assert not connection_manager.probe_disconnect_tasks
 
     connection_manager._probe_connected_at[probe.serial_number_string] -= timedelta(
         seconds=connection_manager.STALE_CONNECTION_TIMEOUT_SECONDS + 1
     )
     connection_manager.last_status_update[probe.serial_number_string] = datetime.now()
     connection_manager.received_probe_advertising(probe)
-    assert not connection_manager.stale_disconnect_tasks
+    assert not connection_manager.probe_disconnect_tasks
 
     connection_manager.last_status_update[probe.serial_number_string] -= timedelta(
         seconds=connection_manager.STALE_CONNECTION_TIMEOUT_SECONDS + 1
     )
+    device_manager.is_probe_command_in_progress.return_value = True
     connection_manager.received_probe_advertising(probe)
-    task = connection_manager.stale_disconnect_tasks[probe.serial_number_string]
+    assert not connection_manager.probe_disconnect_tasks
+
+    device_manager.is_probe_command_in_progress.return_value = False
+    connection_manager.received_probe_advertising(probe)
+    task = connection_manager.probe_disconnect_tasks[probe.serial_number]
     with patch.object(BleManager.shared, "get_connected_peripheral", return_value=None):
         await task
 
     probe.disconnect.assert_awaited_once()
     device_manager.did_disconnect_from.assert_called_once_with("AA")
-    assert not connection_manager.stale_disconnect_tasks
+    assert not connection_manager.probe_disconnect_tasks

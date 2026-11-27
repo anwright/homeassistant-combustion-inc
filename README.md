@@ -54,7 +54,7 @@ data:
 
 To disable the program, use **Combustion Inc: Turn off Safe Cook** (`combustion.disable_food_safe`) and select the probe. The sensor shows `OFF` when the probe reports that the program is off.
 
-The Safe Cook actions require an active Bluetooth route, either directly or through MeatNet. The **Safe Cook** sensor reads both Simplified and Integrated reports. An active program reports `NOT_SAFE`, `SAFE`, or `SAFETY_IMPOSSIBLE`. For Integrated programs its attributes also include the target log reduction. The sensor is unavailable without a fresh report.
+The Safe Cook actions require an active Bluetooth route, either directly or through MeatNet. Prediction and Safe Cook commands retry once if the link drops or the probe's reply times out. The **Safe Cook** sensor reads both Simplified and Integrated reports. An active program reports `NOT_SAFE`, `SAFE`, or `SAFETY_IMPOSSIBLE`. For Integrated programs its attributes also include the target log reduction. The sensor is unavailable without a fresh report.
 
 ### Capture additional Safe Cook presets
 
