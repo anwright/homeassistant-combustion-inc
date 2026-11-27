@@ -115,6 +115,13 @@ def async_register_services(hass: HomeAssistant) -> None:
         except CombustionError as err:
             raise HomeAssistantError(str(err)) from err
 
+    async def async_disable_food_safe(call: ServiceCall) -> None:
+        manager, probe = _get_probe(hass, call.data[ATTR_DEVICE_ID])
+        try:
+            await manager.disable_food_safe(probe)
+        except CombustionError as err:
+            raise HomeAssistantError(str(err)) from err
+
     hass.services.async_register(
         DOMAIN, "set_prediction", async_set_prediction, schema=SET_PREDICTION_SCHEMA
     )
@@ -123,4 +130,7 @@ def async_register_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN, "reset_food_safe", async_reset_food_safe, schema=PROBE_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN, "disable_food_safe", async_disable_food_safe, schema=PROBE_SCHEMA
     )

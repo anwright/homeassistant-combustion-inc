@@ -296,6 +296,13 @@ class DeviceManager(BleManagerDelegate):
     ) -> None:
         """Configure an Integrated Food Safe program using a captured preset."""
         payload = FoodSafeData.encode_integrated_preset(product, serving)
+        await self._set_food_safe_configuration(probe, payload)
+
+    async def disable_food_safe(self, probe: Probe) -> None:
+        """Turn off the probe's Food Safe program."""
+        await self._set_food_safe_configuration(probe, FoodSafeData.OFF_CONFIGURATION)
+
+    async def _set_food_safe_configuration(self, probe: Probe, payload: bytes) -> None:
         await self._send_probe_command(probe, Request(payload, MessageType.CONFIGURE_FOOD_SAFE))
         probe.invalidate_food_safe_report()
 

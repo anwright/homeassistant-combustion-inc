@@ -116,6 +116,7 @@ _INTEGRATED_PRESETS = {
 
 class FoodSafeData:
     LENGTH = 10
+    OFF_CONFIGURATION = bytes(LENGTH)
 
     def __init__(
         self,
@@ -173,5 +174,5 @@ class FoodSafeData:
             reference_temperature=((settings >> 42) & 0x1FFF) / 20,
             d_value_at_rt=((settings >> 55) & 0x1FFF) / 20,
             target_log_reduction=((settings >> 68) & 0xFF) / 10,
-            program_set=settings != 0,
+            program_set=data != cls.OFF_CONFIGURATION,
         )

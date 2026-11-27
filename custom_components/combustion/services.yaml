@@ -97,3 +97,15 @@ reset_food_safe:
         device:
           filter:
             - integration: combustion
+
+disable_food_safe:
+  name: Turn off Safe Cook
+  description: Turn off the Safe Cook program on a Combustion probe.
+  fields:
+    device_id:
+      name: Probe
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: combustion

@@ -201,6 +201,7 @@ async def test_safe_cook_capture_logs_payload_changes(caplog):
             CAPTURED_POULTRY,
             True,
         ),
+        ("disable_food_safe", 7, {}, bytes(10), True),
         ("reset_food_safe", 8, {}, b"", True),
         ("reset_food_safe", 8, {}, b"", False),
     ],
