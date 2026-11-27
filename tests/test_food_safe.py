@@ -35,6 +35,8 @@ SIMPLIFIED_CONFIG = b"\x08\x20" + bytes(8)
 # Configuration bytes from the Booster captures in upstream PR #122.
 CAPTURED_POULTRY = bytes.fromhex("010084c40fc0129c6904")
 CAPTURED_GROUND_MEATS = bytes.fromhex("1100e8840ec012541404")
+# Configuration reported by the probe in the user's app capture.
+CAPTURED_INTACT_MEATS = bytes.fromhex("090040840ec012541404")
 # Safe, zero log reduction, 45 seconds above threshold, sequence 0x01020304.
 SIMPLIFIED_STATUS = bytes.fromhex("01 68 01 20 18 10 08 00")
 BASE_STATUS = bytes(30)
@@ -139,7 +141,7 @@ async def test_safe_cook_sensor_expires_without_status(
 
 
 def test_cooked_and_chilled_cannot_reuse_a_served_immediately_preset():
-    with pytest.raises(ValueError, match="served immediately"):
+    with pytest.raises(ValueError, match="No captured Safe Cook preset"):
         FoodSafeData.encode_integrated_preset(IntegratedProduct.POULTRY, Serving.COOKED_AND_CHILLED)
 
 
@@ -167,18 +169,36 @@ async def test_safe_cook_capture_logs_payload_changes(caplog):
 @pytest.mark.parametrize(
     ("action", "command", "parameters", "configuration", "success"),
     [
+        *[
+            (
+                "configure_food_safe",
+                7,
+                {"product": product},
+                configuration,
+                True,
+            )
+            for product, configuration in (
+                ("POULTRY_INTACT", CAPTURED_POULTRY),
+                ("MEATS_INTACT", CAPTURED_INTACT_MEATS),
+                ("MEATS_GROUND", CAPTURED_GROUND_MEATS),
+                ("POULTRY_GROUND", bytes.fromhex("2100e8c40fc0129c6904")),
+                ("SEAFOOD_INTACT", bytes.fromhex("6900e8c410a01319c003")),
+                ("SEAFOOD_GROUND", bytes.fromhex("7100e8c410a0132cc103")),
+                ("SEAFOOD_STUFFED", bytes.fromhex("8900e8c412a013a4c603")),
+                ("EGGS_WHOLE", bytes.fromhex("910084a40cf811dac903")),
+                ("EGGS_WHITE", bytes.fromhex("a1005824086011909c03")),
+                ("EGGS_YOLK", bytes.fromhex("9900a4c4119012f5e603")),
+                ("DAIRY_LOW_FAT", bytes.fromhex("7900e8c40ab013102e03")),
+                ("DAIRY_CREAMS", bytes.fromhex("a90020450b8014102e03")),
+                ("DAIRY_CUSTARD_ICE_CREAM_EGGNOG", bytes.fromhex("b10056c5115815102e03")),
+                ("OTHER", bytes.fromhex("8100e8c412a013a4c603")),
+            )
+        ],
         (
             "configure_food_safe",
             7,
             {"product": "ANY_POULTRY", "serving": "SERVED_IMMEDIATELY"},
             CAPTURED_POULTRY,
-            True,
-        ),
-        (
-            "configure_food_safe",
-            7,
-            {"product": "GROUND_MEATS", "serving": "SERVED_IMMEDIATELY"},
-            CAPTURED_GROUND_MEATS,
             True,
         ),
         ("reset_food_safe", 8, {}, b"", True),

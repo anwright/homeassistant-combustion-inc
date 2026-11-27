@@ -26,14 +26,33 @@ SET_PREDICTION_SCHEMA = PROBE_SCHEMA.extend(
     }
 )
 FOOD_SAFE_PRODUCTS = {
-    # Keep the action values already used by dashboards and automations.
+    "POULTRY_INTACT": IntegratedProduct.POULTRY,
+    "POULTRY_GROUND": IntegratedProduct.POULTRY_GROUND,
+    "MEATS_INTACT": IntegratedProduct.MEATS,
+    "MEATS_GROUND": IntegratedProduct.MEATS_GROUND,
+    "SEAFOOD_INTACT": IntegratedProduct.SEAFOOD,
+    "SEAFOOD_GROUND": IntegratedProduct.SEAFOOD_GROUND,
+    "SEAFOOD_STUFFED": IntegratedProduct.SEAFOOD_STUFFED,
+    "EGGS_WHOLE": IntegratedProduct.EGGS,
+    "EGGS_WHITE": IntegratedProduct.EGG_WHITE,
+    "EGGS_YOLK": IntegratedProduct.EGG_YOLK,
+    "DAIRY_LOW_FAT": IntegratedProduct.MILK,
+    "DAIRY_CREAMS": IntegratedProduct.CREAMS,
+    "DAIRY_CUSTARD_ICE_CREAM_EGGNOG": IntegratedProduct.ICE_CREAM_MIX_OR_EGGNOG,
+    "OTHER": IntegratedProduct.OTHER,
+    # Compatibility with dashboards created before the product keys were standardized.
     "ANY_POULTRY": IntegratedProduct.POULTRY,
+    "GROUND_POULTRY": IntegratedProduct.POULTRY_GROUND,
     "GROUND_MEATS": IntegratedProduct.MEATS_GROUND,
+    "GROUND_SEAFOOD": IntegratedProduct.SEAFOOD_GROUND,
+    "STUFFED_SEAFOOD": IntegratedProduct.SEAFOOD_STUFFED,
 }
 CONFIGURE_FOOD_SAFE_SCHEMA = PROBE_SCHEMA.extend(
     {
         vol.Required("product"): vol.In(FOOD_SAFE_PRODUCTS),
-        vol.Required("serving"): vol.In((Serving.SERVED_IMMEDIATELY.name,)),
+        vol.Optional("serving", default=Serving.SERVED_IMMEDIATELY.name): vol.In(
+            (Serving.SERVED_IMMEDIATELY.name,)
+        ),
     }
 )
 

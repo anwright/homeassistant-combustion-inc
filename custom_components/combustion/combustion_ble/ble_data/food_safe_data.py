@@ -66,15 +66,50 @@ class Serving(Enum):
     COOKED_AND_CHILLED = 1
 
 
-# App programs captured through a Booster on 2026-11-21. Use the exact
-# configuration bytes so every calculation parameter matches the capture.
-# https://github.com/legrego/homeassistant-combustion/pull/122
+# Exact configuration bytes reported by probes after setup in the Combustion app.
 _INTEGRATED_PRESETS = {
+    # Poultry and ground meats: https://github.com/legrego/homeassistant-combustion/pull/122
     (IntegratedProduct.POULTRY, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
         "010084c40fc0129c6904"
     ),
     (IntegratedProduct.MEATS_GROUND, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
         "1100e8840ec012541404"
+    ),
+    (IntegratedProduct.MEATS, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "090040840ec012541404"
+    ),
+    (IntegratedProduct.POULTRY_GROUND, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "2100e8c40fc0129c6904"
+    ),
+    (IntegratedProduct.SEAFOOD, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "6900e8c410a01319c003"
+    ),
+    (IntegratedProduct.SEAFOOD_GROUND, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "7100e8c410a0132cc103"
+    ),
+    (IntegratedProduct.SEAFOOD_STUFFED, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "8900e8c412a013a4c603"
+    ),
+    (IntegratedProduct.EGGS, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "910084a40cf811dac903"
+    ),
+    (IntegratedProduct.EGG_WHITE, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "a1005824086011909c03"
+    ),
+    (IntegratedProduct.EGG_YOLK, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "9900a4c4119012f5e603"
+    ),
+    (IntegratedProduct.MILK, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "7900e8c40ab013102e03"
+    ),
+    (IntegratedProduct.CREAMS, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "a90020450b8014102e03"
+    ),
+    (IntegratedProduct.ICE_CREAM_MIX_OR_EGGNOG, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "b10056c5115815102e03"
+    ),
+    (IntegratedProduct.OTHER, Serving.SERVED_IMMEDIATELY): bytes.fromhex(
+        "8100e8c412a013a4c603"
     ),
 }
 
@@ -109,7 +144,7 @@ class FoodSafeData:
     def encode_integrated_preset(product: IntegratedProduct, serving: Serving) -> bytes:
         """Return the captured configuration for this food and serving option."""
         if (payload := _INTEGRATED_PRESETS.get((product, serving))) is None:
-            raise ValueError("Safe Cook supports Poultry and Ground Meats served immediately")
+            raise ValueError("No captured Safe Cook preset for this food and serving option")
         return payload
 
     @classmethod

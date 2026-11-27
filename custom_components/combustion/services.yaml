@@ -57,18 +57,34 @@ configure_food_safe:
       selector:
         select:
           options:
-            - label: Poultry
-              value: ANY_POULTRY
-            - label: Ground meats
-              value: GROUND_MEATS
-    serving:
-      name: Serving
-      required: true
-      selector:
-        select:
-          options:
-            - label: Served immediately
-              value: SERVED_IMMEDIATELY
+            - label: Poultry (intact)
+              value: POULTRY_INTACT
+            - label: Poultry (ground)
+              value: POULTRY_GROUND
+            - label: Meats (intact)
+              value: MEATS_INTACT
+            - label: Meats (ground)
+              value: MEATS_GROUND
+            - label: Seafood (intact)
+              value: SEAFOOD_INTACT
+            - label: Seafood (ground)
+              value: SEAFOOD_GROUND
+            - label: Seafood (stuffed)
+              value: SEAFOOD_STUFFED
+            - label: Eggs (whole)
+              value: EGGS_WHOLE
+            - label: Eggs (white)
+              value: EGGS_WHITE
+            - label: Eggs (yolk)
+              value: EGGS_YOLK
+            - label: Dairy (<10% fat)
+              value: DAIRY_LOW_FAT
+            - label: Dairy (creams, >10% fat)
+              value: DAIRY_CREAMS
+            - label: Dairy (custard, ice cream, eggnog)
+              value: DAIRY_CUSTARD_ICE_CREAM_EGGNOG
+            - label: Other
+              value: OTHER
 
 reset_food_safe:
   name: Reset Safe Cook
