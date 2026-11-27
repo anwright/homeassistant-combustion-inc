@@ -50,7 +50,7 @@ async def test_nonconnectable_advertisement_reaches_bundled_manager(hass):
             assert len(sensors) == len(SENSOR_TYPES)
             sensors_by_state = {sensor.sensor_type_data[3]: sensor for sensor in sensors}
             assert set(sensors_by_state) == {sensor[3] for sensor in SENSOR_TYPES.values()}
-            assert sensors_by_state["t1"].name == "Combustion Probe T1"
+            assert sensors_by_state["t1"].name == "T1"
             assert sensors_by_state["t1"].unique_id == "Combustion Probe T1 DEADBEEF"
             assert not sensors_by_state["food_safe"].available
             temperature_states = [f"t{number}" for number in range(1, 9)]

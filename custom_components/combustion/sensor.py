@@ -190,6 +190,14 @@ def _probe_unique_id(serial_number: str, type_data: list[Any]) -> str:
     return f"Combustion {type_data[0]} {serial_number}"
 
 
+def _friendly_name(name: str) -> str:
+    """Remove the brand and shorten the numbered probe sensor labels."""
+    name = name.removeprefix("Combustion ")
+    if re.fullmatch(r"Probe T[1-8]", name):
+        return name.removeprefix("Probe ")
+    return name
+
+
 def _entity_object_id(kind: str, identifier: str, label: str) -> str:
     """Put the device identifier before the sensor's logical name."""
     kind_id = slugify(kind)
@@ -232,9 +240,9 @@ def _migrate_entity_registry(
         for identifier in identifiers:
             if identifier:
                 cleaned_name = re.sub(re.escape(identifier), "", cleaned_name, flags=re.IGNORECASE)
-        cleaned_name = " ".join(cleaned_name.split()) or name
+        cleaned_name = _friendly_name(" ".join(cleaned_name.split()) or name)
         if cleaned_name != current_name:
-            updates["name"] = cleaned_name if entry.name else name
+            updates["name"] = cleaned_name if entry.name else _friendly_name(name)
 
     object_id = entity_id.removeprefix("sensor.")
     identifier_token = slugify(entity_identifier) if entity_identifier else ""
@@ -255,7 +263,12 @@ def _migrate_entity_registry(
         and len(re.findall(identifier_pattern, object_id)) == 1
         and not any(re.search(pattern, object_id) for pattern in other_patterns)
     )
-    old_default_id = slugify(entry.original_name) if entry and entry.original_name else ""
+    original_name = entry.original_name if entry else None
+    # The registry will store the new display name after the entity loads.
+    # Keep matching IDs against the former default name.
+    if original_name == _friendly_name(name):
+        original_name = name
+    old_default_id = slugify(original_name) if original_name else ""
     old_name_id = slugify(name)
     auto_prefix = (
         rf"(?:combustion_)?(?:probe|gauge|meatnet_node)_"
@@ -404,6 +417,11 @@ def _migrate_offline_entities(
             if migrated:
                 break
 
+        if not migrated and (stored_name := entry.name or entry.original_name):
+            friendly_name = _friendly_name(stored_name)
+            if friendly_name != stored_name:
+                registry.async_update_entity(entry.entity_id, name=friendly_name)
+
 
 async def async_setup_entry(
     hass: core.HomeAssistant,
@@ -497,7 +515,7 @@ class CombustionProbeEntity(SensorEntity):
         super().__init__()
         self.device = device
         self.config = config
-        self.sensor_name = name
+        self.sensor_name = _friendly_name(name or sensor_type_data[0])
         self.sensor_type_data = sensor_type_data
         self._attr_suggested_object_id = _entity_object_id(
             "Probe", device.serial_number_string, sensor_type_data[0]
@@ -658,7 +676,7 @@ class CombustionNodeEntity(SensorEntity):
         super().__init__()
         self.device = device
         self.config = config
-        self.sensor_name = name
+        self.sensor_name = _friendly_name(name or sensor_type_data[0])
         self.sensor_type_data = sensor_type_data
         identifier = device.gauge_serial or (
             device.ble_identifier[-5:] if device.ble_identifier else ""
