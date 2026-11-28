@@ -22,7 +22,7 @@ class BatteryStatus(Enum):
 class BatteryStatusVirtualSensors:
     """Representation of the battery status & virtual sensors portion of the advertisement payload."""
 
-    def __init__(self, battery_status: BatteryStatus, virtual_sensors: VirtualSensors):
+    def __init__(self, battery_status: BatteryStatus | None, virtual_sensors: VirtualSensors):
         """Initialize."""
         self.battery_status = battery_status
         self.virtual_sensors = virtual_sensors
@@ -39,6 +39,6 @@ class BatteryStatusVirtualSensors:
     def default_values():
         """Generate default values."""
         return BatteryStatusVirtualSensors(
-            BatteryStatus.OK,
+            None,
             VirtualSensors(VirtualCoreSensor.T1, VirtualSurfaceSensor.T4, VirtualAmbientSensor.T5),
         )

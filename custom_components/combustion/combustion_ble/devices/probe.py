@@ -118,7 +118,9 @@ class Probe(Device):
         self._min_sequence_number: Optional[int] = None
         self._max_sequence_number: Optional[int] = None
         self._percent_of_logs_synced: Optional[int] = None
-        self._battery_status = Monitorable(BatteryStatus.OK)
+        self._battery_status = Monitorable[BatteryStatus | None](None)
+        self._battery_hops: int | None = None
+        self._last_battery_update = 0.0
         self._virtual_sensors: Optional[VirtualSensors] = None
         self._prediction_info: Monitorable[Optional[PredictionInfo]] = Monitorable(None)
         self._food_safe_report: tuple[FoodSafeData, FoodSafeStatus] | None = None
@@ -198,12 +200,14 @@ class Probe(Device):
             self._food_safe_report = None
 
     @property
-    def batery_status(self) -> BatteryStatus:
-        """The current battery status."""
+    def batery_status(self) -> BatteryStatus | None:
+        """Return the battery status while its own reports are fresh."""
+        if monotonic() - self._last_battery_update > self.STALE_TIMEOUT:
+            return None
         return self._battery_status.value
 
     def add_battery_status_listener(
-        self, listener: UpdateListener[BatteryStatus]
+        self, listener: UpdateListener[BatteryStatus | None]
     ) -> RemoveListener:
         """Add a listener for battery status changes."""
         return self._battery_status.add_update_listener(listener)
@@ -307,6 +311,11 @@ class Probe(Device):
             self.ble_identifier = ble_identifier
 
         self._hop_count = advertising.hop_count
+        hop_count = None if advertising.type == CombustionProductType.PROBE else advertising.hop_count
+        if advertising.type in (CombustionProductType.PROBE, CombustionProductType.MEAT_NET_NODE):
+            self._update_battery_status(
+                advertising.battery_status_virtual_sensors.battery_status, hop_count
+            )
 
         # A BLE proxy can keep a GATT connection marked connected after its
         # notifications stop. Resume using advertisements from other scanners
@@ -319,12 +328,7 @@ class Probe(Device):
                 # ensure the Prediction info gets updated over a Status notification if one
                 # comes in.
                 if self._should_update_normal_mode(advertising.hop_count):
-                    # Update ID, Color, Battery status
-                    self._update_id_color_battery(
-                        advertising.mode_id.id,
-                        advertising.mode_id.color,
-                        advertising.battery_status_virtual_sensors.battery_status,
-                    )
+                    self._update_id_color(advertising.mode_id.id, advertising.mode_id.color)
 
                     # Update temperatures, virtual sensors, and check for overheating
                     self._update_temperatures(
@@ -340,15 +344,10 @@ class Probe(Device):
                     # last_update_time already updated above
             elif advertising.mode_id.mode == ProbeMode.INSTANT_READ:
                 #  Update Instant Read temperature, providing hop count information to prioritize it.
-                hop_count = None
-                if advertising.type != CombustionProductType.PROBE:
-                    hop_count = advertising.hop_count
-
                 if self._update_instant_read(
                     advertising.temperatures.values[0],
                     advertising.mode_id.id,
                     advertising.mode_id.color,
-                    advertising.battery_status_virtual_sensors.battery_status,
                     hop_count,
                 ):
                     self._hops = 0 if advertising.type == CombustionProductType.PROBE else (
@@ -356,12 +355,27 @@ class Probe(Device):
                     )
                     # last_update_time already updated above
 
-    def _update_id_color_battery(
-        self, probe_id: ProbeID, probe_color: ProbeColor, probe_battery_status: BatteryStatus
-    ):
+    def _update_battery_status(
+        self, battery_status: BatteryStatus | None, hop_count: HopCount | None
+    ) -> None:
+        if battery_status is None:
+            return
+        hops = 0 if hop_count is None else hop_count.value + 1
+        now = monotonic()
+        # Relays can repeat an older flag while the probe is advertising a new one.
+        if (
+            self._battery_hops is not None
+            and hops > self._battery_hops
+            and now - self._last_battery_update <= self.STATUS_NOTIFICATION_STALE_TIMEOUT
+        ):
+            return
+        self._battery_hops = hops
+        self._last_battery_update = now
+        self._battery_status.update(battery_status)
+
+    def _update_id_color(self, probe_id: ProbeID, probe_color: ProbeColor) -> None:
         self._id = probe_id
         self._color = probe_color
-        self._battery_status.update(probe_battery_status)
 
     def _update_temperatures(
         self, temperatures: ProbeTemperatures, virtual_sensors: VirtualSensors
@@ -422,15 +436,14 @@ class Probe(Device):
         # Ignore status messages that have a sequence count lower than any previously received status messages
         if self._is_old_status_update(device_status):
             return
+        self._update_battery_status(
+            device_status.battery_status_virtual_sensors.battery_status, hop_count
+        )
         updated = False
         if device_status.mode_id.mode == ProbeMode.NORMAL:
             if self._should_update_normal_mode(hop_count):
                 self._update_food_safe_report(device_status)
-                self._update_id_color_battery(
-                    device_status.mode_id.id,
-                    device_status.mode_id.color,
-                    device_status.battery_status_virtual_sensors.battery_status,
-                )
+                self._update_id_color(device_status.mode_id.id, device_status.mode_id.color)
 
                 self._min_sequence_number = device_status.min_sequence_number
                 self._max_sequence_number = device_status.max_sequence_number
@@ -458,7 +471,6 @@ class Probe(Device):
                 device_status.temperatures.values[0],
                 probe_id=device_status.mode_id.id,
                 probe_color=device_status.mode_id.color,
-                probe_battery_status=device_status.battery_status_virtual_sensors.battery_status,
                 hop_count=hop_count,
             )
             if updated:
@@ -494,7 +506,6 @@ class Probe(Device):
         instant_read_value: float,
         probe_id: ProbeID,
         probe_color: ProbeColor,
-        probe_battery_status: BatteryStatus,
         hop_count: Optional[HopCount],
     ) -> bool:
         if self._should_update_instant_read(hop_count):
@@ -505,7 +516,7 @@ class Probe(Device):
             self._instant_read_celsius = self._instant_read_filter.values[0]
             self._instant_read_fahrenheit = self._instant_read_filter.values[1]
 
-            self._update_id_color_battery(probe_id, probe_color, probe_battery_status)
+            self._update_id_color(probe_id, probe_color)
 
             return True
         else:

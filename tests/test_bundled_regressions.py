@@ -6,7 +6,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from custom_components.combustion.combustion_ble.ble_manager import BleManager
-from custom_components.combustion.combustion_ble.ble_data.advertising_data import CombustionProductType
+from custom_components.combustion.combustion_ble.ble_data.advertising_data import (
+    AdvertisingData,
+    CombustionProductType,
+)
+from custom_components.combustion.combustion_ble.ble_data.battery_status_virtual_sensors import (
+    BatteryStatus,
+)
 from custom_components.combustion.combustion_ble.ble_data.mode_id import ProbeMode
 from custom_components.combustion.combustion_ble.connection_manager import ConnectionManager
 from custom_components.combustion.combustion_ble.const import (
@@ -106,22 +112,59 @@ def test_connected_probe_uses_advertising_when_notifications_go_stale():
     probe._last_normal_mode = None
     probe._last_normal_mode_hop_count = None
     probe._rssi = Monitorable(-70)
-    probe._update_id_color_battery = Mock()
+    probe._battery_status = Monitorable(BatteryStatus.OK)
+    probe._battery_hops = None
+    probe._last_battery_update = 0.0
+    probe._update_id_color = Mock()
     probe._update_temperatures = Mock()
     advertising = SimpleNamespace(
         type=CombustionProductType.PROBE,
         hop_count=None,
         mode_id=SimpleNamespace(mode=ProbeMode.NORMAL, id=1, color=1),
-        battery_status_virtual_sensors=SimpleNamespace(battery_status=1, virtual_sensors=object()),
+        battery_status_virtual_sensors=SimpleNamespace(
+            battery_status=BatteryStatus.LOW, virtual_sensors=object()
+        ),
         temperatures=object(),
     )
 
     probe.update_with_advertising(advertising, True, -60, "AA")
     probe._update_temperatures.assert_not_called()
+    assert probe.batery_status is BatteryStatus.LOW
 
     probe._last_status_notification_time -= timedelta(seconds=Probe.STATUS_NOTIFICATION_STALE_TIMEOUT + 1)
     probe.update_with_advertising(advertising, True, -55, "AA")
     probe._update_temperatures.assert_called_once()
+
+
+async def test_probe_battery_prefers_fresh_direct_reports_and_ignores_missing_flags():
+    body = bytes.fromhex("efbeadde") + bytes(13)
+    short_advertisement = AdvertisingData.from_bleak_data(b"\x01" + body)
+    direct_low = AdvertisingData.from_bleak_data(b"\x01" + body + b"\x00\x01\x00")
+    relayed_ok = AdvertisingData.from_bleak_data(b"\x02" + body + b"\x00\x00\x00")
+    manager = DeviceManager()
+    try:
+        probe = Probe(short_advertisement, manager, identifier="AA")
+        manager.devices[probe.unique_identifier] = probe
+        assert probe.batery_status is None
+
+        with patch(
+            "custom_components.combustion.combustion_ble.devices.probe.monotonic",
+            return_value=100.0,
+        ) as clock:
+            probe.update_with_advertising(direct_low, True, -65, "AA")
+            probe.update_with_advertising(short_advertisement, True, -65, "AA")
+            probe.update_with_advertising(relayed_ok, None, None, None)
+            assert probe.batery_status is BatteryStatus.LOW
+
+            clock.return_value += probe.STATUS_NOTIFICATION_STALE_TIMEOUT + 1
+            probe.update_with_advertising(relayed_ok, None, None, None)
+            assert probe.batery_status is BatteryStatus.OK
+
+            clock.return_value += probe.STALE_TIMEOUT + 1
+            probe.update_with_advertising(short_advertisement, True, -65, "AA")
+            assert probe.batery_status is None
+    finally:
+        await manager.async_stop()
 
 
 async def test_stalled_probe_connection_is_released_for_proxy_failover():

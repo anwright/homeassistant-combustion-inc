@@ -638,7 +638,8 @@ class CombustionProbeEntity(SensorEntity):
         elif state_id == "rssi":
             return self.device.rssi
         elif state_id == "battery":
-            return self.device.batery_status.name
+            battery_status = self.device.batery_status
+            return battery_status.name if battery_status is not None else None
         elif state_id == "prediction_mode":
             return self.device.prediction_info.prediction_mode.name if self.device.prediction_info else None
         elif state_id == "prediction_state":
